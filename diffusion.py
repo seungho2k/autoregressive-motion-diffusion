@@ -1,0 +1,53 @@
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+def _cosine_beta_schedule(T: int, s: float = 0.008) -> torch.Tensor:
+    steps = torch.arange(T + 1, dtype=torch.float64)
+    f = torch.cos((steps / T + s) / (1 + s) * torch.pi / 2) ** 2
+    alpha_bar = f / f[0]
+    betas = 1 - alpha_bar[1:] / alpha_bar[:-1]
+    return betas.clamp(0, 0.999).float()
+
+
+class DDPM:
+    def __init__(self, timesteps: int = 1000):
+        self.T = timesteps
+        betas = _cosine_beta_schedule(timesteps)
+        alpha_bar = torch.cumprod(1.0 - betas, dim=0)
+
+        self.betas = betas
+        self.sqrt_alpha_bar = alpha_bar.sqrt()
+        self.sqrt_one_minus_alpha_bar = (1 - alpha_bar).sqrt()
+
+    def to(self, device: str) -> "DDPM":
+        self.betas = self.betas.to(device)
+        self.sqrt_alpha_bar = self.sqrt_alpha_bar.to(device)
+        self.sqrt_one_minus_alpha_bar = (
+            self.sqrt_one_minus_alpha_bar.to(device)
+        )
+        return self
+
+    def q_sample(
+        self,
+        x0: torch.Tensor,
+        t: torch.Tensor,
+        noise: torch.Tensor,
+    ) -> torch.Tensor:
+        s1 = self.sqrt_alpha_bar[t][:, None]
+        s2 = self.sqrt_one_minus_alpha_bar[t][:, None]
+        return s1 * x0 + s2 * noise
+
+    def training_loss(
+        self,
+        model: nn.Module,
+        x_prev: torch.Tensor,
+        x0: torch.Tensor,
+    ) -> torch.Tensor:
+        B = x0.shape[0]
+        t = torch.randint(0, self.T, (B,), device=x0.device)
+        noise = torch.randn_like(x0)
+        x_t = self.q_sample(x0, t, noise)
+        pred_noise = model(x_prev, x_t, t)
+        return F.mse_loss(pred_noise, noise)
