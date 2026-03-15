@@ -51,7 +51,7 @@ def generate(
 
     frames = [x_prev]
     for i in range(n_frames):
-        x_next = ddpm.sample_frame(model, x_prev)
+        x_next = ddpm.sample_frame(model, x_prev, n_steps=40)
         frames.append(x_next)
         x_prev = x_next
         if (i + 1) % 10 == 0:

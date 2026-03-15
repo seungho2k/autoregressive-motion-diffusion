@@ -63,11 +63,43 @@ class DDPM:
         self,
         model: nn.Module,
         x_prev: torch.Tensor,
+        n_steps: int | None = None,
     ) -> torch.Tensor:
-        """Generate one frame given the previous clean frame."""
+        """Generate one frame given the previous clean frame.
+
+        n_steps: number of denoising steps (default: full T).
+            Use fewer steps (e.g. 40) for faster inference, as in A-MDM.
+        """
+        if n_steps is None or n_steps >= self.T:
+            seq = list(range(self.T))
+        else:
+            seq = [
+                round(i) for i in
+                torch.linspace(0, self.T - 1, n_steps).tolist()
+            ]
+
         x = torch.randn_like(x_prev)
-        for t in reversed(range(self.T)):
-            x = self.p_sample(model, x_prev, x, t)
+        for i in reversed(range(len(seq))):
+            t = seq[i]
+            t_prev = seq[i - 1] if i > 0 else -1
+            t_batch = torch.full(
+                (x.shape[0],), t, device=x.device, dtype=torch.long
+            )
+            pred_noise = model(x_prev, x, t_batch)
+
+            # Predict x0 from x_t and noise
+            sqrt_ab_t = self.sqrt_alpha_bar[t]
+            sqrt_one_minus_ab_t = self.sqrt_one_minus_alpha_bar[t]
+            x0_pred = (x - sqrt_one_minus_ab_t * pred_noise) / sqrt_ab_t
+
+            if t_prev < 0:
+                x = x0_pred
+            else:
+                # Re-noise to t_prev (DDIM deterministic update)
+                sqrt_ab_prev = self.sqrt_alpha_bar[t_prev]
+                sqrt_one_minus_ab_prev = self.sqrt_one_minus_alpha_bar[t_prev]
+                x = sqrt_ab_prev * x0_pred + sqrt_one_minus_ab_prev * pred_noise
+
         return x
 
     def training_loss(
