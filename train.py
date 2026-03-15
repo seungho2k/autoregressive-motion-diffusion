@@ -1,7 +1,9 @@
 from dataclasses import dataclass
 from pathlib import Path
+import time
 
 import torch
+import torch._inductor.config as inductor_config
 from torch.utils.data import DataLoader
 
 from dataset.motion_dataset import MotionDataset
@@ -13,7 +15,7 @@ from model.denoiser import MLPDenoiser
 class TrainConfig:
     cache_dir: str = "./data/cache"
     checkpoint_dir: str = "./checkpoints"
-    batch_size: int = 256
+    batch_size: int = 32768
     lr: float = 1e-4
     epochs: int = 500
     hidden: int = 1024
@@ -21,6 +23,7 @@ class TrainConfig:
     time_emb_dim: int = 128
     diffusion_steps: int = 1000
     save_every: int = 50
+    num_workers: int = 4
     device: str = (
         "cuda"
         if torch.cuda.is_available()
@@ -31,12 +34,18 @@ class TrainConfig:
 
 
 def train(cfg: TrainConfig) -> None:
+    torch.set_float32_matmul_precision("high")
+    inductor_config.max_autotune_gemm = False
     dataset = MotionDataset(cfg.cache_dir)
     loader = DataLoader(
         dataset,
         batch_size=cfg.batch_size,
         shuffle=True,
-        num_workers=0,
+        num_workers=cfg.num_workers,
+        pin_memory=cfg.device == "cuda",
+        persistent_workers=cfg.num_workers > 0,
+        drop_last=True,
+        multiprocessing_context="spawn" if cfg.num_workers > 0 else None,
     )
 
     model = MLPDenoiser(
@@ -47,6 +56,8 @@ def train(cfg: TrainConfig) -> None:
     ).to(cfg.device)
 
     ddpm = DDPM(cfg.diffusion_steps).to(cfg.device)
+    if cfg.device == "cuda":
+        model = torch.compile(model, mode="reduce-overhead")
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr)
 
     Path(cfg.checkpoint_dir).mkdir(parents=True, exist_ok=True)
@@ -58,7 +69,9 @@ def train(cfg: TrainConfig) -> None:
         f"params={n_params:,} | device={cfg.device}"
     )
 
+    train_start = time.time()
     for epoch in range(cfg.epochs):
+        epoch_start = time.time()
         total_loss = 0.0
         for x_prev, x_curr in loader:
             x_prev = x_prev.to(cfg.device)
@@ -70,7 +83,13 @@ def train(cfg: TrainConfig) -> None:
             total_loss += loss.item()
 
         avg_loss = total_loss / len(loader)
-        print(f"epoch {epoch + 1:4d}/{cfg.epochs}  loss={avg_loss:.4f}")
+        epoch_time = time.time() - epoch_start
+        elapsed = time.time() - train_start
+        remaining = epoch_time * (cfg.epochs - epoch - 1)
+        print(
+            f"epoch {epoch + 1:4d}/{cfg.epochs}  loss={avg_loss:.4f}"
+            f"  epoch={epoch_time:.1f}s  elapsed={elapsed/60:.1f}m  ETA={remaining/60:.1f}m"
+        )
 
         if (epoch + 1) % cfg.save_every == 0:
             ckpt_path = (
