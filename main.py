@@ -1,11 +1,12 @@
 from dataset.bvh import BVH
+from dataset.features import extract_features
 
 
 def main():
-    print("Hello from autoregressive-motion-diffusion!")
     filename = "./data/lafan1/aiming1_subject1.bvh"
     bvh = BVH(filename)
-    bvh.print()
+    features = extract_features(bvh)
+    print(features)
 
 
 if __name__ == "__main__":
