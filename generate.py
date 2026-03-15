@@ -62,7 +62,7 @@ def generate(
 
 
 if __name__ == "__main__":
-    ckpt = sys.argv[1] if len(sys.argv) > 1 else "checkpoints/ckpt_0050.pt"
-    motion, stats = generate(ckpt, n_frames=120)
+    ckpt = sys.argv[1] if len(sys.argv) > 1 else "checkpoints/ckpt_0500.pt"
+    motion, stats = generate(ckpt, n_frames=1200)
     torch.save({"motion": motion, "stats": stats}, "generated.pt")
     print(f"Saved generated.pt  shape={tuple(motion.shape)}")
