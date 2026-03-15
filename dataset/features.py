@@ -83,11 +83,11 @@ class MotionFeatures:
     Root features are in the character's local coordinate frame
     (Y-up, projected onto the ground plane).
 
-    root_linear_velocity  : (T-1, 2)    planar (xz) velocity, local frame
-    root_angular_velocity : (T-1,)      yaw rate around Y-axis (rad/s)
-    joint_positions       : (T,   J, 3) world positions, root xz zeroed
-    joint_velocities      : (T-1, J, 3) finite-difference velocities
-    joint_orientations    : (T,   J, 6) 6D rotation (first two cols of R)
+    root_linear_velocity  : (T, 2)    planar (xz) velocity, local frame
+    root_angular_velocity : (T,)      yaw rate around Y-axis (rad/s)
+    joint_positions       : (T, J, 3) world positions, root xz zeroed
+    joint_velocities      : (T, J, 3) velocities in local frame
+    joint_orientations    : (T, J, 6) 6D rotation (first two cols of R)
     joint_names           : list[str], length J, DFS order
     frame_time            : float, seconds per frame
     """
@@ -145,20 +145,21 @@ def extract_features(bvh: BVH) -> MotionFeatures:
         axis=-2,
     )  # (T, 3, 3) — transpose of R_y(yaw), i.e. R_y(-yaw)
 
-    # Root planar velocity in local frame
+    # Root planar velocity in local frame via central differences
     root_xz = positions[:, root, [0, 2]]  # (T, 2)
-    vel_world = np.diff(root_xz, axis=0) / dt  # (T-1, 2)
-    cy_v, sy_v = cy[:-1], sy[:-1]
+    vel_world = np.gradient(root_xz, dt, axis=0)  # (T, 2)
     root_linear_velocity = np.stack(
         [
-            cy_v * vel_world[:, 0] + sy_v * vel_world[:, 1],
-            -sy_v * vel_world[:, 0] + cy_v * vel_world[:, 1],
+            cy * vel_world[:, 0] + sy * vel_world[:, 1],
+            -sy * vel_world[:, 0] + cy * vel_world[:, 1],
         ],
         axis=-1,
-    )  # (T-1, 2)
+    )  # (T, 2)
 
-    # Root angular velocity around Y
-    root_angular_velocity = np.diff(np.unwrap(root_yaw)) / dt  # (T-1,)
+    # Root angular velocity around Y via central differences
+    root_angular_velocity = np.gradient(
+        np.unwrap(root_yaw), dt
+    )  # (T,)
 
     # Joint positions: root xz zeroed, then rotated into local frame
     rel_pos = positions.copy()
@@ -167,11 +168,11 @@ def extract_features(bvh: BVH) -> MotionFeatures:
         ..., 0
     ]  # (T, J, 3)
 
-    # Joint velocities in local frame
-    world_vel = np.diff(positions, axis=0) / dt  # (T-1, J, 3)
-    joint_velocities = (R_yaw_inv[:-1, np.newaxis] @ world_vel[..., np.newaxis])[
-        ..., 0
-    ]  # (T-1, J, 3)
+    # Joint velocities in local frame via central differences
+    world_vel = np.gradient(positions, dt, axis=0)  # (T, J, 3)
+    joint_velocities = (
+        R_yaw_inv[:, np.newaxis] @ world_vel[..., np.newaxis]
+    )[..., 0]  # (T, J, 3)
 
     # Joint orientations: local = R_yaw_inv @ R_world, stored as 6D
     local_rotations = R_yaw_inv[:, np.newaxis] @ rotations  # (T, J, 3, 3)
