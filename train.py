@@ -60,6 +60,9 @@ def train(cfg: TrainConfig) -> None:
     if cfg.device == "cuda":
         model = torch.compile(model, mode="reduce-overhead")
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer, T_max=cfg.epochs, eta_min=1e-6
+    )
 
     Path(cfg.checkpoint_dir).mkdir(parents=True, exist_ok=True)
 
@@ -83,12 +86,16 @@ def train(cfg: TrainConfig) -> None:
             optimizer.step()
             total_loss += loss.item()
 
+        scheduler.step()
+
         avg_loss = total_loss / len(loader)
         epoch_time = time.time() - epoch_start
         elapsed = time.time() - train_start
         remaining = epoch_time * (cfg.epochs - epoch - 1)
+        lr = scheduler.get_last_lr()[0]
         print(
             f"epoch {epoch + 1:4d}/{cfg.epochs}  loss={avg_loss:.4f}"
+            f"  lr={lr:.2e}"
             f"  epoch={epoch_time:.1f}s  elapsed={elapsed/60:.1f}m  ETA={remaining/60:.1f}m"
         )
 
