@@ -1,12 +1,11 @@
-from dataset.bvh import BVH
-from dataset.features import extract_features
+from dataset.cache import build_cache, load_cache
 
 
 def main():
-    filename = "./data/lafan1/aiming1_subject1.bvh"
-    bvh = BVH(filename)
-    features = extract_features(bvh)
-    print(features)
+    build_cache("./data/lafan1", "./data/cache")
+    clips, stats = load_cache("./data/cache")
+    print(f"Loaded {len(clips)} clips")
+    print(clips[0])
 
 
 if __name__ == "__main__":
