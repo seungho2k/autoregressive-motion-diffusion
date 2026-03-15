@@ -12,5 +12,8 @@ wheels/
 # macOS
 .DS_Store
 
+# Claude
+.claude/
+
 # Data
 data/lafan1/*
