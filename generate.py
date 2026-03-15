@@ -20,7 +20,10 @@ def load_model(
         hidden=cfg.hidden,
         n_layers=cfg.n_layers,
     ).to(device)
-    model.load_state_dict(ckpt["model"])
+    state = ckpt["model"]
+    if any(k.startswith("_orig_mod.") for k in state):
+        state = {k.removeprefix("_orig_mod."): v for k, v in state.items()}
+    model.load_state_dict(state)
     model.eval()
     return model, cfg
 

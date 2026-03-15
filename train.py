@@ -56,6 +56,7 @@ def train(cfg: TrainConfig) -> None:
     ).to(cfg.device)
 
     ddpm = DDPM(cfg.diffusion_steps).to(cfg.device)
+    raw_model = model
     if cfg.device == "cuda":
         model = torch.compile(model, mode="reduce-overhead")
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr)
@@ -98,7 +99,7 @@ def train(cfg: TrainConfig) -> None:
             torch.save(
                 {
                     "epoch": epoch,
-                    "model": model.state_dict(),
+                    "model": raw_model.state_dict(),
                     "optimizer": optimizer.state_dict(),
                     "config": cfg,
                 },
