@@ -91,6 +91,7 @@ class DDPM:
             sqrt_ab_t = self.sqrt_alpha_bar[t]
             sqrt_one_minus_ab_t = self.sqrt_one_minus_alpha_bar[t]
             x0_pred = (x - sqrt_one_minus_ab_t * pred_noise) / sqrt_ab_t
+            x0_pred = x0_pred.clamp(-5, 5)  # prevent explosion at high t
 
             if t_prev < 0:
                 x = x0_pred
