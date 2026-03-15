@@ -3,18 +3,15 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
-def _cosine_beta_schedule(T: int, s: float = 0.008) -> torch.Tensor:
-    steps = torch.arange(T + 1, dtype=torch.float64)
-    f = torch.cos((steps / T + s) / (1 + s) * torch.pi / 2) ** 2
-    alpha_bar = f / f[0]
-    betas = 1 - alpha_bar[1:] / alpha_bar[:-1]
-    return betas.clamp(0, 0.999).float()
-
-
 class DDPM:
-    def __init__(self, timesteps: int = 1000):
+    def __init__(
+        self,
+        timesteps: int = 1000,
+        beta_start: float = 1e-4,
+        beta_end: float = 0.02,
+    ):
         self.T = timesteps
-        betas = _cosine_beta_schedule(timesteps)
+        betas = torch.linspace(beta_start, beta_end, timesteps)
         alpha_bar = torch.cumprod(1.0 - betas, dim=0)
 
         self.betas = betas
@@ -38,6 +35,40 @@ class DDPM:
         s1 = self.sqrt_alpha_bar[t][:, None]
         s2 = self.sqrt_one_minus_alpha_bar[t][:, None]
         return s1 * x0 + s2 * noise
+
+    def p_sample(
+        self,
+        model: nn.Module,
+        x_prev: torch.Tensor,
+        x_t: torch.Tensor,
+        t: int,
+    ) -> torch.Tensor:
+        """One reverse diffusion step: x_t -> x_{t-1}."""
+        t_batch = torch.full(
+            (x_t.shape[0],), t, device=x_t.device, dtype=torch.long
+        )
+        pred_noise = model(x_prev, x_t, t_batch)
+
+        beta_t = self.betas[t]
+        sqrt_alpha_t = (1.0 - beta_t).sqrt()
+        sqrt_one_minus_ab = self.sqrt_one_minus_alpha_bar[t]
+
+        mean = (x_t - beta_t / sqrt_one_minus_ab * pred_noise) / sqrt_alpha_t
+        if t == 0:
+            return mean
+        return mean + beta_t.sqrt() * torch.randn_like(x_t)
+
+    @torch.no_grad()
+    def sample_frame(
+        self,
+        model: nn.Module,
+        x_prev: torch.Tensor,
+    ) -> torch.Tensor:
+        """Generate one frame given the previous clean frame."""
+        x = torch.randn_like(x_prev)
+        for t in reversed(range(self.T)):
+            x = self.p_sample(model, x_prev, x, t)
+        return x
 
     def training_loss(
         self,
