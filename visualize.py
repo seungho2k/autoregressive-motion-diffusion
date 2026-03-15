@@ -5,7 +5,7 @@ import torch
 import rerun as rr
 
 from dataset.bvh import BVH
-from dataset.features import _collect_joints
+from dataset.features import _collect_joints, _forward_kinematics
 from dataset.normalize import MotionStats
 
 # Indices into the flat feature vector
@@ -65,6 +65,8 @@ def visualize(generated_pt: str, bvh_path: str) -> None:
     for f, pos in enumerate(positions):
         rr.set_time("frame", sequence=f)
 
+        pos = pos[:, [0, 2, 1]]  # swap Y/Z: BVH Y-up -> Rerun Z-up
+
         rr.log(
             "skeleton/joints",
             rr.Points3D(
@@ -84,9 +86,40 @@ def visualize(generated_pt: str, bvh_path: str) -> None:
         )
 
 
+def visualize_bvh(bvh_path: str) -> None:
+    bvh = BVH(bvh_path)
+    bones = get_bone_connections(bvh)
+    joint_names, positions, _ = _forward_kinematics(bvh)  # (T, J, 3)
+
+    rr.init("motion_bvh", spawn=True)
+
+    for f, pos in enumerate(positions):
+        rr.set_time("frame", sequence=f)
+
+        pos = pos[:, [0, 2, 1]]  # swap Y/Z: BVH Y-up -> Rerun Z-up
+
+        rr.log(
+            "skeleton/joints",
+            rr.Points3D(pos, labels=joint_names, radii=0.02),
+        )
+
+        bone_starts = np.array([pos[p] for p, _ in bones])
+        bone_ends = np.array([pos[c] for _, c in bones])
+        rr.log(
+            "skeleton/bones",
+            rr.LineStrips3D(
+                [np.stack([s, e]) for s, e in zip(bone_starts, bone_ends)],
+            ),
+        )
+
+
 if __name__ == "__main__":
-    pt = sys.argv[1] if len(sys.argv) > 1 else "generated.pt"
-    bvh = sys.argv[2] if len(sys.argv) > 2 else (
-        "./data/lafan1/walk1_subject1.bvh"
-    )
-    visualize(pt, bvh)
+    args = sys.argv[1:]
+    if len(args) == 1 and args[0].endswith(".bvh"):
+        visualize_bvh(args[0])
+    else:
+        pt = args[0] if args else "generated.pt"
+        bvh = args[1] if len(args) > 1 else (
+            "./data/lafan1/walk1_subject1.bvh"
+        )
+        visualize(pt, bvh)
