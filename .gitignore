@@ -19,3 +19,4 @@ wheels/
 data/lafan1/*
 data/cache/*
 checkpoints*
+*.pt
