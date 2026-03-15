@@ -21,7 +21,13 @@ class TrainConfig:
     time_emb_dim: int = 128
     diffusion_steps: int = 1000
     save_every: int = 50
-    device: str = "cuda" if torch.cuda.is_available() else "cpu"
+    device: str = (
+        "cuda"
+        if torch.cuda.is_available()
+        else "mps"
+        if torch.backends.mps.is_available()
+        else "cpu"
+    )
 
 
 def train(cfg: TrainConfig) -> None:
