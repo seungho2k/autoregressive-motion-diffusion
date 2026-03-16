@@ -15,7 +15,7 @@ from model.denoiser import MLPDenoiser
 class TrainConfig:
     cache_dir: str = "./data/cache"
     checkpoint_dir: str = "./checkpoints"
-    batch_size: int = 8192
+    batch_size: int = 16384
     lr: float = 1e-3
     epochs: int = 500
     hidden: int = 1024
