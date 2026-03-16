@@ -15,7 +15,7 @@ from model.denoiser import MLPDenoiser
 class TrainConfig:
     cache_dir: str = "./data/cache"
     checkpoint_dir: str = "./checkpoints"
-    batch_size: int = 32768
+    batch_size: int = 8192
     lr: float = 1e-3
     epochs: int = 500
     hidden: int = 1024
@@ -71,7 +71,7 @@ def train(cfg: TrainConfig) -> None:
     ema_model.requires_grad_(False)
 
     if cfg.device == "cuda":
-        model = torch.compile(model, mode="reduce-overhead")
+        model = torch.compile(model)
     optimizer = torch.optim.Adam(raw_model.parameters(), lr=cfg.lr)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
         optimizer, T_max=cfg.epochs, eta_min=1e-6
