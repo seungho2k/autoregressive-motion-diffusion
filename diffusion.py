@@ -1,3 +1,5 @@
+import math
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -7,14 +9,15 @@ class DDPM:
     def __init__(
         self,
         timesteps: int = 1000,
-        beta_min: float = 1e-4,
-        beta_max: float = 0.1,
+        s: float = 0.008,
     ):
         self.T = timesteps
-        # Linear schedule — stable for small T (cosine hits alpha_bar=0
-        # at t=T-1 when T=40, causing 31x error amplification in p_sample)
-        betas = torch.linspace(beta_min, beta_max, timesteps)
-        alpha_bar = (1 - betas).cumprod(dim=0)
+        # Cosine schedule (Nichol & Dhariwal 2021)
+        steps = torch.arange(timesteps + 1)
+        f = torch.cos((steps / timesteps + s) / (1 + s) * math.pi / 2) ** 2
+        alpha_bar = f / f[0]
+        betas = (1 - alpha_bar[1:] / alpha_bar[:-1]).clamp(max=0.999)
+        alpha_bar = alpha_bar[1:]
 
         self.betas = betas
         self.sqrt_alpha_bar = alpha_bar.sqrt()
@@ -77,18 +80,10 @@ class DDPM:
         model: nn.Module,
         x_prev: torch.Tensor,
         x0: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Returns (loss, x0_pred). x0_pred is detached for student forcing."""
+    ) -> torch.Tensor:
         B = x0.shape[0]
         t = torch.randint(0, self.T, (B,), device=x0.device)
         noise = torch.randn_like(x0)
         x_t = self.q_sample(x0, t, noise)
         pred_noise = model(x_prev, x_t, t)
-        loss = F.l1_loss(pred_noise, noise)
-
-        x0_pred = (
-            (x_t - self.sqrt_one_minus_alpha_bar[t][:, None] * pred_noise)
-            / self.sqrt_alpha_bar[t][:, None]
-        ).detach()
-
-        return loss, x0_pred
+        return F.l1_loss(pred_noise, noise)

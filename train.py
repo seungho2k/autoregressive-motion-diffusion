@@ -103,12 +103,13 @@ def train(cfg: TrainConfig) -> None:
             batch_loss = torch.zeros(1, device=cfg.device)
             for step in range(cfg.nr):
                 x_target = seqs[:, step + 1]
-                loss, x0_pred = ddpm.training_loss(model, x_cond, x_target)
+                loss = ddpm.training_loss(model, x_cond, x_target)
                 batch_loss = batch_loss + loss
 
                 # Scheduled sampling: student or teacher for next conditioning
                 if torch.rand(1).item() < p_student:
-                    x_cond = x0_pred   # student: use model's prediction
+                    # Full denoising for stable student conditioning
+                    x_cond = ddpm.sample_frame(model, x_cond)
                 else:
                     x_cond = x_target  # teacher: use ground truth
 
