@@ -23,9 +23,9 @@ class TrainConfig:
     time_emb_dim: int = 64
     ema_decay: float = 0.99
     diffusion_steps: int = 40
-    nr: int = 4                     # student forcing rollout length
-    student_prob_max: float = 0.8   # max probability of using student frame
-    student_warmup_epochs: int = 200
+    nr: int = 4          # student forcing rollout length
+    teacher_epochs: int = 4  # epochs of teacher forcing per cycle
+    student_epochs: int = 1  # epochs of student forcing per cycle
     save_every: int = 50
     num_workers: int = 4
     device: str = (
@@ -91,11 +91,9 @@ def train(cfg: TrainConfig) -> None:
         epoch_start = time.time()
         total_loss = 0.0
 
-        # Linear warmup: 0 -> student_prob_max over student_warmup_epochs
-        p_student = min(
-            epoch / max(cfg.student_warmup_epochs, 1),
-            cfg.student_prob_max,
-        )
+        # 4:1 cycle — pure teacher for teacher_epochs, pure student for student_epochs
+        cycle = cfg.teacher_epochs + cfg.student_epochs
+        p_student = 1.0 if (epoch % cycle) >= cfg.teacher_epochs else 0.0
 
         for seqs in loader:
             seqs = seqs.to(cfg.device)  # (B, nr+1, D)
