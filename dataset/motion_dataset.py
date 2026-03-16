@@ -7,20 +7,6 @@ from .features import MotionFeatures
 from .normalize import MotionStats
 
 
-def _frame_to_tensor(clip: MotionFeatures, f: int) -> torch.Tensor:
-    return torch.from_numpy(
-        np.concatenate(
-            [
-                clip.root_linear_velocity[f],          # (2,)
-                clip.root_angular_velocity[f : f + 1], # (1,)
-                clip.joint_positions[f].reshape(-1),   # (J*3,)
-                clip.joint_velocities[f].reshape(-1),  # (J*3,)
-                clip.joint_orientations[f].reshape(-1),# (J*6,)
-            ]
-        )
-    ).float()
-
-
 def _clip_to_tensor(clip: MotionFeatures) -> torch.Tensor:
     """Convert all frames of a clip to a (T, feature_dim) tensor."""
     T = clip.n_frames
@@ -40,23 +26,30 @@ def _clip_to_tensor(clip: MotionFeatures) -> torch.Tensor:
 
 class MotionDataset(Dataset):
     """
-    Returns consecutive frame pairs (x_prev, x_curr) for training.
+    Returns sequences of (seq_len + 1) consecutive frames for training.
+    seq[0] is x_prev (conditioning), seq[1:] are the targets.
     All data is pre-loaded into memory for fast access.
     """
 
-    def __init__(self, cache_dir: str):
+    def __init__(self, cache_dir: str, seq_len: int = 4):
         clips, self.stats = load_cache(cache_dir)
 
         tensors = [_clip_to_tensor(c) for c in clips]
         self.feature_dim = tensors[0].shape[-1]
+        self.seq_len = seq_len
 
-        prev = torch.cat([t[:-1] for t in tensors], dim=0)
-        curr = torch.cat([t[1:] for t in tensors], dim=0)
-        self.x_prev = prev
-        self.x_curr = curr
+        seqs = []
+        for t in tensors:
+            for i in range(len(t) - seq_len):
+                seqs.append(t[i:i + seq_len + 1])
+        self.seqs = torch.stack(seqs)  # (N, seq_len+1, feature_dim)
+
+    @property
+    def x_prev(self) -> torch.Tensor:
+        return self.seqs[:, 0]
 
     def __len__(self) -> int:
-        return self.x_curr.shape[0]
+        return len(self.seqs)
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
-        return self.x_prev[idx], self.x_curr[idx]
+    def __getitem__(self, idx: int) -> torch.Tensor:
+        return self.seqs[idx]

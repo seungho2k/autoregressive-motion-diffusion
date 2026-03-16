@@ -16,12 +16,16 @@ class TrainConfig:
     cache_dir: str = "./data/cache"
     checkpoint_dir: str = "./checkpoints"
     batch_size: int = 32768
-    lr: float = 1e-4
+    lr: float = 1e-3
     epochs: int = 500
     hidden: int = 1024
     n_layers: int = 10
-    time_emb_dim: int = 128
-    diffusion_steps: int = 1000
+    time_emb_dim: int = 64
+    ema_decay: float = 0.99
+    diffusion_steps: int = 40
+    nr: int = 4                     # student forcing rollout length
+    student_prob_max: float = 0.8   # max probability of using student frame
+    student_warmup_epochs: int = 200
     save_every: int = 50
     num_workers: int = 4
     device: str = (
@@ -36,7 +40,7 @@ class TrainConfig:
 def train(cfg: TrainConfig) -> None:
     torch.set_float32_matmul_precision("high")
     inductor_config.max_autotune_gemm = False
-    dataset = MotionDataset(cfg.cache_dir)
+    dataset = MotionDataset(cfg.cache_dir, seq_len=cfg.nr)
     loader = DataLoader(
         dataset,
         batch_size=cfg.batch_size,
@@ -57,18 +61,27 @@ def train(cfg: TrainConfig) -> None:
 
     ddpm = DDPM(cfg.diffusion_steps).to(cfg.device)
     raw_model = model
+    ema_model = MLPDenoiser(
+        feature_dim=dataset.feature_dim,
+        time_emb_dim=cfg.time_emb_dim,
+        hidden=cfg.hidden,
+        n_layers=cfg.n_layers,
+    ).to(cfg.device)
+    ema_model.load_state_dict(raw_model.state_dict())
+    ema_model.requires_grad_(False)
+
     if cfg.device == "cuda":
         model = torch.compile(model, mode="reduce-overhead")
-    optimizer = torch.optim.Adam(model.parameters(), lr=cfg.lr)
+    optimizer = torch.optim.Adam(raw_model.parameters(), lr=cfg.lr)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
         optimizer, T_max=cfg.epochs, eta_min=1e-6
     )
 
     Path(cfg.checkpoint_dir).mkdir(parents=True, exist_ok=True)
 
-    n_params = sum(p.numel() for p in model.parameters())
+    n_params = sum(p.numel() for p in raw_model.parameters())
     print(
-        f"Dataset: {len(dataset)} pairs | "
+        f"Dataset: {len(dataset)} seqs | "
         f"feature_dim={dataset.feature_dim} | "
         f"params={n_params:,} | device={cfg.device}"
     )
@@ -77,14 +90,40 @@ def train(cfg: TrainConfig) -> None:
     for epoch in range(cfg.epochs):
         epoch_start = time.time()
         total_loss = 0.0
-        for x_prev, x_curr in loader:
-            x_prev = x_prev.to(cfg.device)
-            x_curr = x_curr.to(cfg.device)
-            loss = ddpm.training_loss(model, x_prev, x_curr)
+
+        # Linear warmup: 0 -> student_prob_max over student_warmup_epochs
+        p_student = min(
+            epoch / max(cfg.student_warmup_epochs, 1),
+            cfg.student_prob_max,
+        )
+
+        for seqs in loader:
+            seqs = seqs.to(cfg.device)  # (B, nr+1, D)
+            x_cond = seqs[:, 0]         # start with ground truth x_prev
+
+            batch_loss = torch.zeros(1, device=cfg.device)
+            for step in range(cfg.nr):
+                x_target = seqs[:, step + 1]
+                loss, x0_pred = ddpm.training_loss(model, x_cond, x_target)
+                batch_loss = batch_loss + loss
+
+                # Scheduled sampling: student or teacher for next conditioning
+                if torch.rand(1).item() < p_student:
+                    x_cond = x0_pred   # student: use model's prediction
+                else:
+                    x_cond = x_target  # teacher: use ground truth
+
             optimizer.zero_grad()
-            loss.backward()
+            (batch_loss / cfg.nr).backward()
             optimizer.step()
-            total_loss += loss.item()
+            total_loss += (batch_loss / cfg.nr).item()
+
+            # EMA update
+            with torch.no_grad():
+                for ema_p, p in zip(
+                    ema_model.parameters(), raw_model.parameters()
+                ):
+                    ema_p.lerp_(p, 1.0 - cfg.ema_decay)
 
         scheduler.step()
 
@@ -95,8 +134,9 @@ def train(cfg: TrainConfig) -> None:
         lr = scheduler.get_last_lr()[0]
         print(
             f"epoch {epoch + 1:4d}/{cfg.epochs}  loss={avg_loss:.4f}"
-            f"  lr={lr:.2e}"
-            f"  epoch={epoch_time:.1f}s  elapsed={elapsed/60:.1f}m  ETA={remaining/60:.1f}m"
+            f"  p_student={p_student:.2f}  lr={lr:.2e}"
+            f"  epoch={epoch_time:.1f}s  elapsed={elapsed/60:.1f}m"
+            f"  ETA={remaining/60:.1f}m"
         )
 
         if (epoch + 1) % cfg.save_every == 0:
@@ -107,6 +147,7 @@ def train(cfg: TrainConfig) -> None:
                 {
                     "epoch": epoch,
                     "model": raw_model.state_dict(),
+                    "ema_model": ema_model.state_dict(),
                     "optimizer": optimizer.state_dict(),
                     "config": cfg,
                 },

@@ -20,7 +20,8 @@ def load_model(
         hidden=cfg.hidden,
         n_layers=cfg.n_layers,
     ).to(device)
-    state = ckpt["model"]
+    # Prefer EMA weights if available
+    state = ckpt.get("ema_model") or ckpt["model"]
     if any(k.startswith("_orig_mod.") for k in state):
         state = {k.removeprefix("_orig_mod."): v for k, v in state.items()}
     model.load_state_dict(state)
@@ -51,7 +52,7 @@ def generate(
 
     frames = [x_prev]
     for i in range(n_frames):
-        x_next = ddpm.sample_frame(model, x_prev, n_steps=40)
+        x_next = ddpm.sample_frame(model, x_prev)
         frames.append(x_next)
         x_prev = x_next
         if (i + 1) % 10 == 0:

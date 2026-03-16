@@ -1,3 +1,5 @@
+import math
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -7,12 +9,15 @@ class DDPM:
     def __init__(
         self,
         timesteps: int = 1000,
-        beta_start: float = 1e-4,
-        beta_end: float = 0.02,
+        s: float = 0.008,
     ):
         self.T = timesteps
-        betas = torch.linspace(beta_start, beta_end, timesteps)
-        alpha_bar = torch.cumprod(1.0 - betas, dim=0)
+        # Cosine schedule (Nichol & Dhariwal 2021)
+        steps = torch.arange(timesteps + 1)
+        f = torch.cos((steps / timesteps + s) / (1 + s) * math.pi / 2) ** 2
+        alpha_bar = f / f[0]
+        betas = (1 - alpha_bar[1:] / alpha_bar[:-1]).clamp(max=0.999)
+        alpha_bar = alpha_bar[1:]
 
         self.betas = betas
         self.sqrt_alpha_bar = alpha_bar.sqrt()
@@ -63,44 +68,11 @@ class DDPM:
         self,
         model: nn.Module,
         x_prev: torch.Tensor,
-        n_steps: int | None = None,
     ) -> torch.Tensor:
-        """Generate one frame given the previous clean frame.
-
-        n_steps: number of denoising steps (default: full T).
-            Use fewer steps (e.g. 40) for faster inference, as in A-MDM.
-        """
-        if n_steps is None or n_steps >= self.T:
-            seq = list(range(self.T))
-        else:
-            seq = [
-                round(i) for i in
-                torch.linspace(0, self.T - 1, n_steps).tolist()
-            ]
-
+        """Generate one frame given the previous clean frame."""
         x = torch.randn_like(x_prev)
-        for i in reversed(range(len(seq))):
-            t = seq[i]
-            t_prev = seq[i - 1] if i > 0 else -1
-            t_batch = torch.full(
-                (x.shape[0],), t, device=x.device, dtype=torch.long
-            )
-            pred_noise = model(x_prev, x, t_batch)
-
-            # Predict x0 from x_t and noise
-            sqrt_ab_t = self.sqrt_alpha_bar[t]
-            sqrt_one_minus_ab_t = self.sqrt_one_minus_alpha_bar[t]
-            x0_pred = (x - sqrt_one_minus_ab_t * pred_noise) / sqrt_ab_t
-            x0_pred = x0_pred.clamp(-5, 5)  # prevent explosion at high t
-
-            if t_prev < 0:
-                x = x0_pred
-            else:
-                # Re-noise to t_prev (DDIM deterministic update)
-                sqrt_ab_prev = self.sqrt_alpha_bar[t_prev]
-                sqrt_one_minus_ab_prev = self.sqrt_one_minus_alpha_bar[t_prev]
-                x = sqrt_ab_prev * x0_pred + sqrt_one_minus_ab_prev * pred_noise
-
+        for t in reversed(range(self.T)):
+            x = self.p_sample(model, x_prev, x, t)
         return x
 
     def training_loss(
@@ -108,10 +80,18 @@ class DDPM:
         model: nn.Module,
         x_prev: torch.Tensor,
         x0: torch.Tensor,
-    ) -> torch.Tensor:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Returns (loss, x0_pred). x0_pred is detached for student forcing."""
         B = x0.shape[0]
         t = torch.randint(0, self.T, (B,), device=x0.device)
         noise = torch.randn_like(x0)
         x_t = self.q_sample(x0, t, noise)
         pred_noise = model(x_prev, x_t, t)
-        return F.mse_loss(pred_noise, noise)
+        loss = F.l1_loss(pred_noise, noise)
+
+        x0_pred = (
+            (x_t - self.sqrt_one_minus_alpha_bar[t][:, None] * pred_noise)
+            / self.sqrt_alpha_bar[t][:, None]
+        ).detach()
+
+        return loss, x0_pred
