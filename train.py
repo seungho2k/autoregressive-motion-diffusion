@@ -27,7 +27,7 @@ class TrainConfig:
     teacher_epochs: int = 4  # epochs of teacher forcing per cycle
     student_epochs: int = 1  # epochs of student forcing per cycle
     save_every: int = 50
-    num_workers: int = 2
+    num_workers: int = 8
     device: str = (
         "cuda"
         if torch.cuda.is_available()
