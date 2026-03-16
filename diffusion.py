@@ -1,5 +1,3 @@
-import math
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -9,15 +7,14 @@ class DDPM:
     def __init__(
         self,
         timesteps: int = 1000,
-        s: float = 0.008,
+        beta_min: float = 1e-4,
+        beta_max: float = 0.1,
     ):
         self.T = timesteps
-        # Cosine schedule (Nichol & Dhariwal 2021)
-        steps = torch.arange(timesteps + 1)
-        f = torch.cos((steps / timesteps + s) / (1 + s) * math.pi / 2) ** 2
-        alpha_bar = f / f[0]
-        betas = (1 - alpha_bar[1:] / alpha_bar[:-1]).clamp(max=0.999)
-        alpha_bar = alpha_bar[1:]
+        # Linear schedule — cosine hits alpha_bar=0 at t=T-1 for small T,
+        # causing 31x error amplification in p_sample. Linear stays stable.
+        betas = torch.linspace(beta_min, beta_max, timesteps)
+        alpha_bar = (1 - betas).cumprod(dim=0)
 
         self.betas = betas
         self.sqrt_alpha_bar = alpha_bar.sqrt()
