@@ -27,7 +27,7 @@ class TrainConfig:
     teacher_epochs: int = 4  # epochs of teacher forcing per cycle
     student_epochs: int = 1  # epochs of student forcing per cycle
     save_every: int = 50
-    num_workers: int = 4
+    num_workers: int = 8
     device: str = (
         "cuda"
         if torch.cuda.is_available()
@@ -48,6 +48,7 @@ def train(cfg: TrainConfig) -> None:
         num_workers=cfg.num_workers,
         pin_memory=cfg.device == "cuda",
         persistent_workers=cfg.num_workers > 0,
+        prefetch_factor=4 if cfg.num_workers > 0 else None,
         drop_last=True,
         multiprocessing_context="spawn" if cfg.num_workers > 0 else None,
     )
