@@ -131,7 +131,7 @@ def train(cfg: TrainConfig) -> None:
         avg_loss = total_loss / len(loader)
         epoch_time = time.time() - epoch_start
         elapsed = time.time() - train_start
-        remaining = epoch_time * (cfg.epochs - epoch - 1)
+        remaining = elapsed / (epoch + 1) * (cfg.epochs - epoch - 1)
         lr = scheduler.get_last_lr()[0]
         print(
             f"epoch {epoch + 1:4d}/{cfg.epochs}  loss={avg_loss:.4f}"
