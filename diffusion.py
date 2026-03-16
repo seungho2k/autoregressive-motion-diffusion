@@ -91,7 +91,7 @@ class DDPM:
 
         x0_pred = (
             (x_t - self.sqrt_one_minus_alpha_bar[t][:, None] * pred_noise)
-            / self.sqrt_alpha_bar[t][:, None]
-        ).detach()
+            / self.sqrt_alpha_bar[t][:, None].clamp(min=1e-3)
+        ).detach().clamp(-5, 5)
 
         return loss, x0_pred
