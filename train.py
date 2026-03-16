@@ -16,7 +16,7 @@ class TrainConfig:
     cache_dir: str = "./data/cache"
     checkpoint_dir: str = "./checkpoints"
     batch_size: int = 16384
-    lr: float = 1e-3
+    lr: float = 1e-4
     epochs: int = 500
     hidden: int = 1024
     n_layers: int = 10
@@ -114,6 +114,7 @@ def train(cfg: TrainConfig) -> None:
 
             optimizer.zero_grad()
             (batch_loss / cfg.nr).backward()
+            torch.nn.utils.clip_grad_norm_(raw_model.parameters(), 1.0)
             optimizer.step()
             total_loss += (batch_loss / cfg.nr).item()
 
