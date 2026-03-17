@@ -20,11 +20,11 @@ class TrainConfig:
     lr: float = 1e-4
     epochs: int = 500
     hidden: int = 1024
-    n_layers: int = 10
+    n_layers: int = 8
     time_emb_dim: int = 64
     ema_decay: float = 0.99
-    diffusion_steps: int = 40
-    nr: int = 4          # student forcing rollout length
+    diffusion_steps: int = 8
+    nr: int = 3          # student forcing rollout length
     teacher_epochs: int = 4  # epochs of teacher forcing per cycle
     student_epochs: int = 1  # epochs of student forcing per cycle
     save_every: int = 50
