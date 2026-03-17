@@ -35,17 +35,51 @@ def get_bone_connections(bvh: BVH) -> list[tuple[int, int]]:
 
 
 def decode_positions(
-    motion: torch.Tensor, stats: MotionStats
+    motion: torch.Tensor, stats: MotionStats, frame_time: float
 ) -> np.ndarray:
     """
     Extract and denormalize joint positions from a (T, D) feature tensor.
+    Integrates root velocity/angular velocity to recover world-space positions.
     Returns (T, J, 3).
     """
+    T = len(motion)
+    dt = frame_time
+
+    # Denormalize root linear velocity (T, 2) — local frame xz
+    rlv = motion[:, _ROOT_LV].numpy()
+    rlv = rlv * stats.root_linear_velocity.std + stats.root_linear_velocity.mean
+
+    # Denormalize root angular velocity (T,) — yaw rate rad/s
+    rav = motion[:, _ROOT_AV].numpy()  # (T, 1)
+    rav = (rav * stats.root_angular_velocity.std + stats.root_angular_velocity.mean)[:, 0]
+
+    # Integrate yaw: yaw[0]=0, yaw[t] = sum_{i<t} rav[i]*dt
+    root_yaw = np.zeros(T)
+    root_yaw[1:] = np.cumsum(rav[:-1] * dt)
+    cy, sy = np.cos(root_yaw), np.sin(root_yaw)
+
+    # Rotate local velocity to world frame, then integrate root position
+    # R_y(yaw) @ [rlv_x, rlv_z] = [cy*rlv_x - sy*rlv_z, sy*rlv_x + cy*rlv_z]
+    vwx = cy * rlv[:, 0] - sy * rlv[:, 1]
+    vwz = sy * rlv[:, 0] + cy * rlv[:, 1]
+    root_x = np.zeros(T)
+    root_z = np.zeros(T)
+    root_x[1:] = np.cumsum(vwx[:-1] * dt)
+    root_z[1:] = np.cumsum(vwz[:-1] * dt)
+
+    # Denormalize local-frame joint positions (T, J, 3)
     jp = motion[:, _JP_START:_JP_END].numpy()  # (T, J*3)
-    mean = stats.joint_positions.mean.reshape(1, -1)  # (1, J*3)
+    mean = stats.joint_positions.mean.reshape(1, -1)
     std = stats.joint_positions.std.reshape(1, -1)
-    jp = jp * std + mean
-    return jp.reshape(len(motion), _J, 3)
+    jp = (jp * std + mean).reshape(T, _J, 3)
+
+    # Rotate joints from local frame to world frame and add root offset
+    # R_y(yaw) @ [x, y, z] = [cy*x - sy*z, y, sy*x + cy*z]
+    world_x = cy[:, None] * jp[:, :, 0] - sy[:, None] * jp[:, :, 2] + root_x[:, None]
+    world_y = jp[:, :, 1]
+    world_z = sy[:, None] * jp[:, :, 0] + cy[:, None] * jp[:, :, 2] + root_z[:, None]
+
+    return np.stack([world_x, world_y, world_z], axis=-1)  # (T, J, 3)
 
 
 def visualize(generated_pt: str, bvh_path: str) -> None:
@@ -58,7 +92,7 @@ def visualize(generated_pt: str, bvh_path: str) -> None:
     joints = _collect_joints(bvh.root)
     joint_names = [j.name for j in joints]
 
-    positions = decode_positions(motion, stats)  # (T, J, 3)
+    positions = decode_positions(motion, stats, bvh.frame_time)  # (T, J, 3)
 
     rr.init("motion", spawn=True)
 
