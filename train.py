@@ -15,6 +15,7 @@ from model.denoiser import MLPDenoiser
 class TrainConfig:
     cache_dir: str = "./data/cache"
     checkpoint_dir: str = "./checkpoints"
+    resume: str = ""        # path to checkpoint to resume from
     batch_size: int = 4096
     lr: float = 1e-4
     epochs: int = 500
@@ -78,6 +79,17 @@ def train(cfg: TrainConfig) -> None:
         optimizer, T_max=cfg.epochs, eta_min=1e-6
     )
 
+    start_epoch = 0
+    if cfg.resume:
+        ckpt = torch.load(cfg.resume, map_location=cfg.device, weights_only=False)
+        raw_model.load_state_dict(ckpt["model"])
+        ema_model.load_state_dict(ckpt["ema_model"])
+        optimizer.load_state_dict(ckpt["optimizer"])
+        start_epoch = ckpt["epoch"] + 1
+        for _ in range(start_epoch):
+            scheduler.step()
+        print(f"Resumed from {cfg.resume} (epoch {start_epoch})")
+
     Path(cfg.checkpoint_dir).mkdir(parents=True, exist_ok=True)
 
     n_params = sum(p.numel() for p in raw_model.parameters())
@@ -88,7 +100,7 @@ def train(cfg: TrainConfig) -> None:
     )
 
     train_start = time.time()
-    for epoch in range(cfg.epochs):
+    for epoch in range(start_epoch, cfg.epochs):
         epoch_start = time.time()
         total_loss = 0.0
 
