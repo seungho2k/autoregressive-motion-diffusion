@@ -170,4 +170,6 @@ def train(cfg: TrainConfig) -> None:
 
 
 if __name__ == "__main__":
-    train(TrainConfig())
+    import sys
+    resume = sys.argv[1] if len(sys.argv) > 1 else ""
+    train(TrainConfig(resume=resume))
