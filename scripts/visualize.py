@@ -18,6 +18,39 @@ _J = 22
 _JP_START = 3
 _JP_END = _JP_START + _J * 3
 
+BONE_THICKNESS = 4  # half-width of each bone box in metres
+
+
+def bone_boxes(
+    bones: list[tuple[int, int]], pos: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return (centers, half_sizes, quaternions) for Boxes3D, one box per bone."""
+    centers, half_sizes, quats = [], [], []
+    z = np.array([0.0, 0.0, 1.0])
+    for p, c in bones:
+        a, b = pos[p], pos[c]
+        center = (a + b) / 2
+        direction = b - a
+        length = np.linalg.norm(direction)
+        if length < 1e-6:
+            quats.append([0.0, 0.0, 0.0, 1.0])
+        else:
+            direction /= length
+            axis = np.cross(z, direction)
+            axis_norm = np.linalg.norm(axis)
+            dot = float(np.dot(z, direction))
+            if axis_norm < 1e-6:
+                quat = [0.0, 0.0, 0.0, 1.0] if dot > 0 else [1.0, 0.0, 0.0, 0.0]
+            else:
+                axis /= axis_norm
+                angle = np.arccos(np.clip(dot, -1.0, 1.0))
+                s = np.sin(angle / 2)
+                quat = [axis[0] * s, axis[1] * s, axis[2] * s, np.cos(angle / 2)]
+            quats.append(quat)
+        centers.append(center)
+        half_sizes.append([BONE_THICKNESS, BONE_THICKNESS, length / 2])
+    return np.array(centers), np.array(half_sizes), np.array(quats)
+
 
 def get_bone_connections(bvh: BVH) -> list[tuple[int, int]]:
     """Return (parent_idx, child_idx) pairs from the BVH hierarchy."""
@@ -38,7 +71,7 @@ def get_bone_connections(bvh: BVH) -> list[tuple[int, int]]:
 
 
 def decode_positions(
-    motion: torch.Tensor, stats: MotionStats, frame_time: float
+    motion: torch.Tensor, stats: MotionStats
 ) -> np.ndarray:
     """
     Extract and denormalize joint positions from a (T, D) feature tensor.
@@ -46,31 +79,30 @@ def decode_positions(
     Returns (T, J, 3).
     """
     T = len(motion)
-    dt = frame_time
 
-    # Denormalize root linear velocity (T, 2) — local frame xz
+    # Denormalize root linear velocity (T, 2) — local frame xz, per-frame displacement
     rlv = motion[:, _ROOT_LV].numpy()
     rlv = rlv * stats.root_linear_velocity.std + stats.root_linear_velocity.mean
 
-    # Denormalize root angular velocity (T,) — yaw rate rad/s
+    # Denormalize root angular velocity (T,) — yaw delta per frame
     rav = motion[:, _ROOT_AV].numpy()  # (T, 1)
     rav = (rav * stats.root_angular_velocity.std + stats.root_angular_velocity.mean)[
         :, 0
     ]
 
-    # Integrate yaw: yaw[0]=0, yaw[t] = sum_{i<t} rav[i]*dt
+    # Integrate yaw: yaw[0]=0, yaw[t] = sum_{i<t} rav[i]
     root_yaw = np.zeros(T)
-    root_yaw[1:] = np.cumsum(rav[:-1] * dt)
+    root_yaw[1:] = np.cumsum(rav[:-1])
     cy, sy = np.cos(root_yaw), np.sin(root_yaw)
 
-    # Rotate local velocity to world frame, then integrate root position
+    # Rotate local displacement to world frame, then integrate root position
     # R_y(yaw) @ [rlv_x, rlv_z] = [cy*rlv_x - sy*rlv_z, sy*rlv_x + cy*rlv_z]
     vwx = cy * rlv[:, 0] - sy * rlv[:, 1]
     vwz = sy * rlv[:, 0] + cy * rlv[:, 1]
     root_x = np.zeros(T)
     root_z = np.zeros(T)
-    root_x[1:] = np.cumsum(vwx[:-1] * dt)
-    root_z[1:] = np.cumsum(vwz[:-1] * dt)
+    root_x[1:] = np.cumsum(vwx[:-1])
+    root_z[1:] = np.cumsum(vwz[:-1])
 
     # Denormalize local-frame joint positions (T, J, 3)
     jp = motion[:, _JP_START:_JP_END].numpy()  # (T, J*3)
@@ -97,7 +129,7 @@ def visualize(generated_pt: str, bvh_path: str) -> None:
     joints = _collect_joints(bvh.root)
     joint_names = [j.name for j in joints]
 
-    positions = decode_positions(motion, stats, bvh.frame_time)  # (T, J, 3)
+    positions = decode_positions(motion, stats)  # (T, J, 3)
 
     rr.init("motion")
     rr.connect_grpc(RERUN_URL)
@@ -116,12 +148,15 @@ def visualize(generated_pt: str, bvh_path: str) -> None:
             ),
         )
 
-        bone_starts = np.array([pos[p] for p, _ in bones])
-        bone_ends = np.array([pos[c] for _, c in bones])
+        centers, half_sizes, quats = bone_boxes(bones, pos)
         rr.log(
             "skeleton/bones",
-            rr.LineStrips3D(
-                [np.stack([s, e]) for s, e in zip(bone_starts, bone_ends)],
+            rr.Boxes3D(
+                centers=centers,
+                half_sizes=half_sizes,
+                quaternions=[rr.Quaternion(xyzw=q) for q in quats],
+                fill_mode="solid",
+                colors=[255, 255, 255, 255],
             ),
         )
 
@@ -144,12 +179,15 @@ def visualize_bvh(bvh_path: str) -> None:
             rr.Points3D(pos, labels=joint_names, radii=0.02),
         )
 
-        bone_starts = np.array([pos[p] for p, _ in bones])
-        bone_ends = np.array([pos[c] for _, c in bones])
+        centers, half_sizes, quats = bone_boxes(bones, pos)
         rr.log(
             "skeleton/bones",
-            rr.LineStrips3D(
-                [np.stack([s, e]) for s, e in zip(bone_starts, bone_ends)],
+            rr.Boxes3D(
+                centers=centers,
+                half_sizes=half_sizes,
+                quaternions=[rr.Quaternion(xyzw=q) for q in quats],
+                fill_mode="solid",
+                colors=[255, 255, 255, 255],
             ),
         )
 
