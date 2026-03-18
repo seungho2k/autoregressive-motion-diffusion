@@ -17,11 +17,11 @@ def _build_schedule(cfg: TrainConfig) -> List[float]:
     """
     Build per-epoch student probability schedule.
     0.0 = pure teacher, 1.0 = pure student.
-    Matches reference: initial_teacher_epochs pure teacher, then anneal_times × (teacher+student).
     """
     schedule = [0.0] * cfg.initial_teacher_epochs
     cycle = [0.0] * cfg.teacher_epochs + [1.0] * cfg.student_epochs
     schedule += cycle * cfg.anneal_times
+    schedule += [0.0] * cfg.end_teacher_epochs
     return schedule
 
 
@@ -44,7 +44,7 @@ def train(cfg: TrainConfig) -> None:
     model = MLPDenoiser(
         feature_dim=dataset.feature_dim,
         time_emb_dim=cfg.time_emb_dim,
-        hidden=cfg.hidden,
+        hidden_dim=cfg.hidden_dim,
         n_layers=cfg.n_layers,
     ).to(cfg.device)
 
@@ -53,7 +53,7 @@ def train(cfg: TrainConfig) -> None:
     ema_model = MLPDenoiser(
         feature_dim=dataset.feature_dim,
         time_emb_dim=cfg.time_emb_dim,
-        hidden=cfg.hidden,
+        hidden_dim=cfg.hidden_dim,
         n_layers=cfg.n_layers,
     ).to(cfg.device)
     ema_model.load_state_dict(raw_model.state_dict())
@@ -70,7 +70,7 @@ def train(cfg: TrainConfig) -> None:
 
     # LR: linear decay from lr to lr_min over total_epochs (matching reference)
     def lr_lambda(epoch: int) -> float:
-        return 1.0 - (1.0 - cfg.lr_min / cfg.lr) * epoch / max(total_epochs - 1, 1)
+        return 1.0 - (1.0 - cfg.lr_min / cfg.lr) * epoch / max(total_epochs, 1)
 
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
