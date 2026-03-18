@@ -7,29 +7,29 @@ import torch
 class TrainConfig:
     cache_dir: str = "./data/cache"
     checkpoint_dir: str = "./checkpoints"
-    resume: str = ""        # path to checkpoint to resume from
+    resume: str = ""
     batch_size: int = 4096
-    lr: float = 1e-3        # reference uses 0.001
+    lr: float = 1e-3
     lr_min: float = 1e-6
-    hidden: int = 1024
+    hidden_dim: int = 1024
     n_layers: int = 8
     time_emb_dim: int = 64
     ema_decay: float = 0.99
-    ema_start: int = 1000   # EMA only after this many batch steps
+    ema_start: int = 1000
     diffusion_steps: int = 8
-    nr: int = 3             # rollout length (dataset seq_len)
-    # Training schedule (matching reference LAFAN1 config scaled to fewer epochs):
-    # initial_teacher_epochs pure teacher-only, then cycles of (teacher_epochs + student_epochs)
-    initial_teacher_epochs: int = 400
-    teacher_epochs: int = 3
-    student_epochs: int = 2
-    anneal_times: int = 100  # number of teacher/student cycles after warmup
-    save_every: int = 50
+    nr: int = 3  # rollout length
+
+    # Training schedule:
+    initial_teacher_epochs: int = 2100
+    teacher_epochs: int = 4
+    student_epochs: int = 1
+    anneal_times: int = 10
+    end_teacher_epochs: int = 150
+
+    save_every: int = 100
     num_workers: int = 8
     device: str = (
         "cuda"
         if torch.cuda.is_available()
-        else "mps"
-        if torch.backends.mps.is_available()
-        else "cpu"
+        else "mps" if torch.backends.mps.is_available() else "cpu"
     )
