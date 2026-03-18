@@ -1,6 +1,6 @@
-from dataclasses import dataclass, field
-from pathlib import Path
+import sys
 import time
+from pathlib import Path
 from typing import List
 
 import torch
@@ -8,40 +8,9 @@ import torch._inductor.config as inductor_config
 from torch.utils.data import DataLoader
 
 from dataset.motion_dataset import MotionDataset
-from diffusion import DDPM
+from model.config import TrainConfig
+from model.diffusion import DDPM
 from model.denoiser import MLPDenoiser
-
-
-@dataclass
-class TrainConfig:
-    cache_dir: str = "./data/cache"
-    checkpoint_dir: str = "./checkpoints"
-    resume: str = ""        # path to checkpoint to resume from
-    batch_size: int = 4096
-    lr: float = 1e-3        # reference uses 0.001
-    lr_min: float = 1e-6
-    hidden: int = 1024
-    n_layers: int = 8
-    time_emb_dim: int = 64
-    ema_decay: float = 0.99
-    ema_start: int = 1000   # EMA only after this many batch steps
-    diffusion_steps: int = 8
-    nr: int = 3             # rollout length (dataset seq_len)
-    # Training schedule (matching reference LAFAN1 config scaled to fewer epochs):
-    # initial_teacher_epochs pure teacher-only, then cycles of (teacher_epochs + student_epochs)
-    initial_teacher_epochs: int = 400
-    teacher_epochs: int = 3
-    student_epochs: int = 2
-    anneal_times: int = 100  # number of teacher/student cycles after warmup
-    save_every: int = 50
-    num_workers: int = 8
-    device: str = (
-        "cuda"
-        if torch.cuda.is_available()
-        else "mps"
-        if torch.backends.mps.is_available()
-        else "cpu"
-    )
 
 
 def _build_schedule(cfg: TrainConfig) -> List[float]:
@@ -219,6 +188,5 @@ def train(cfg: TrainConfig) -> None:
 
 
 if __name__ == "__main__":
-    import sys
     resume = sys.argv[1] if len(sys.argv) > 1 else ""
     train(TrainConfig(resume=resume))

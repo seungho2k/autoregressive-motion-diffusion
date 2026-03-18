@@ -1,12 +1,16 @@
 import sys
+import os
 
 import torch
 
-from dataset.cache import load_cache
 from dataset.motion_dataset import MotionDataset
-from diffusion import DDPM
+from model.config import TrainConfig
+from model.diffusion import DDPM
 from model.denoiser import MLPDenoiser
-from train import TrainConfig
+
+CHECKPOINT_DIR = "checkpoints"
+CACHE_DIR = "data/cache"
+SAVE_DIR = "data/inference"
 
 
 def load_model(
@@ -38,12 +42,10 @@ def generate(
     device = (
         "cuda"
         if torch.cuda.is_available()
-        else "mps"
-        if torch.backends.mps.is_available()
-        else "cpu"
+        else "mps" if torch.backends.mps.is_available() else "cpu"
     )
 
-    ds = MotionDataset("./data/cache")
+    ds = MotionDataset(CACHE_DIR)
     model, cfg = load_model(ckpt_path, ds.feature_dim, device)
     ddpm = DDPM(cfg.diffusion_steps).to(device)
 
@@ -63,7 +65,11 @@ def generate(
 
 
 if __name__ == "__main__":
-    ckpt = sys.argv[1] if len(sys.argv) > 1 else "checkpoints/ckpt_0500.pt"
-    motion, stats = generate(ckpt, n_frames=1200)
-    torch.save({"motion": motion, "stats": stats}, "generated.pt")
-    print(f"Saved generated.pt  shape={tuple(motion.shape)}")
+    checkpoint_idx = int(sys.argv[1])
+    checkpoint_path = f"{CHECKPOINT_DIR}/{checkpoint_idx:04d}.pt"
+    motion, stats = generate(checkpoint_path, n_frames=1200)
+    
+    os.makedirs(SAVE_DIR, exist_ok=True)
+    save_path = f"{SAVE_DIR}/generated.pt"
+    torch.save({"motion": motion, "stats": stats}, save_path)
+    print(f"Saved at {save_path} shape={tuple(motion.shape)}")

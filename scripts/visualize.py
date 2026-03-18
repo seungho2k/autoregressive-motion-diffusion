@@ -8,6 +8,9 @@ from dataset.bvh import BVH
 from dataset.features import _collect_joints, _forward_kinematics
 from dataset.normalize import MotionStats
 
+INFERENCE_PATH = "data/inference/generated.pt"
+RERUN_URL = "rerun+http://192.168.0.30:9876/proxy"
+
 # Indices into the flat feature vector
 _ROOT_LV = slice(0, 2)
 _ROOT_AV = slice(2, 3)
@@ -51,7 +54,9 @@ def decode_positions(
 
     # Denormalize root angular velocity (T,) — yaw rate rad/s
     rav = motion[:, _ROOT_AV].numpy()  # (T, 1)
-    rav = (rav * stats.root_angular_velocity.std + stats.root_angular_velocity.mean)[:, 0]
+    rav = (rav * stats.root_angular_velocity.std + stats.root_angular_velocity.mean)[
+        :, 0
+    ]
 
     # Integrate yaw: yaw[0]=0, yaw[t] = sum_{i<t} rav[i]*dt
     root_yaw = np.zeros(T)
@@ -95,7 +100,7 @@ def visualize(generated_pt: str, bvh_path: str) -> None:
     positions = decode_positions(motion, stats, bvh.frame_time)  # (T, J, 3)
 
     rr.init("motion")
-    rr.connect_grpc("rerun+http://192.168.0.30:9876/proxy")
+    rr.connect_grpc(RERUN_URL)
 
     for f, pos in enumerate(positions):
         rr.set_time("frame", sequence=f)
@@ -127,6 +132,7 @@ def visualize_bvh(bvh_path: str) -> None:
     joint_names, positions, _ = _forward_kinematics(bvh)  # (T, J, 3)
 
     rr.init("motion_bvh")
+    rr.connect_grpc(RERUN_URL)
 
     for f, pos in enumerate(positions):
         rr.set_time("frame", sequence=f)
@@ -153,8 +159,6 @@ if __name__ == "__main__":
     if len(args) == 1 and args[0].endswith(".bvh"):
         visualize_bvh(args[0])
     else:
-        pt = args[0] if args else "generated.pt"
-        bvh = args[1] if len(args) > 1 else (
-            "./data/lafan1/walk1_subject1.bvh"
-        )
+        pt = args[0] if args else INFERENCE_PATH
+        bvh = args[1] if len(args) > 1 else "./data/lafan1/walk1_subject1.bvh"
         visualize(pt, bvh)
