@@ -94,7 +94,8 @@ def visualize(generated_pt: str, bvh_path: str) -> None:
 
     positions = decode_positions(motion, stats, bvh.frame_time)  # (T, J, 3)
 
-    rr.init("motion", spawn=True)
+    rr.init("motion")
+    rr.connect_grpc("rerun+http://192.168.0.30:9876/proxy")
 
     for f, pos in enumerate(positions):
         rr.set_time("frame", sequence=f)
@@ -125,7 +126,7 @@ def visualize_bvh(bvh_path: str) -> None:
     bones = get_bone_connections(bvh)
     joint_names, positions, _ = _forward_kinematics(bvh)  # (T, J, 3)
 
-    rr.init("motion_bvh", spawn=True)
+    rr.init("motion_bvh")
 
     for f, pos in enumerate(positions):
         rr.set_time("frame", sequence=f)
