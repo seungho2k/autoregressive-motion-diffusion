@@ -1,5 +1,7 @@
+import argparse
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import List
 
@@ -11,6 +13,20 @@ from dataset.motion_dataset import MotionDataset
 from model.config import TrainConfig
 from model.diffusion import DDPM
 from model.denoiser import MLPDenoiser
+
+
+class _Tee:
+    def __init__(self, *files):
+        self._files = files
+
+    def write(self, data):
+        for f in self._files:
+            f.write(data)
+            f.flush()
+
+    def flush(self):
+        for f in self._files:
+            f.flush()
 
 
 def _build_schedule(cfg: TrainConfig) -> List[float]:
@@ -25,9 +41,9 @@ def _build_schedule(cfg: TrainConfig) -> List[float]:
     return schedule
 
 
-def train(cfg: TrainConfig) -> None:
+def train(cfg: TrainConfig, run_dir: Path) -> None:
     torch.set_float32_matmul_precision("high")
-    inductor_config.max_autotune_gemm = False
+    inductor_config.max_autotune_gemm = True
     dataset = MotionDataset(cfg.cache_dir, seq_len=cfg.nr)
     loader = DataLoader(
         dataset,
@@ -77,6 +93,9 @@ def train(cfg: TrainConfig) -> None:
     start_epoch = 0
     ema_step = 0
 
+    checkpoint_dir = run_dir / "checkpoints"
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+
     if cfg.resume:
         ckpt = torch.load(cfg.resume, map_location=cfg.device, weights_only=False)
         raw_model.load_state_dict(ckpt["model"])
@@ -88,10 +107,9 @@ def train(cfg: TrainConfig) -> None:
             scheduler.step()
         print(f"Resumed from {cfg.resume} (epoch {start_epoch})")
 
-    Path(cfg.checkpoint_dir).mkdir(parents=True, exist_ok=True)
-
     n_params = sum(p.numel() for p in raw_model.parameters())
     print(
+        f"Run: {run_dir}\n"
         f"Dataset: {len(dataset)} seqs | "
         f"feature_dim={dataset.feature_dim} | "
         f"params={n_params:,} | device={cfg.device} | "
@@ -172,7 +190,7 @@ def train(cfg: TrainConfig) -> None:
         )
 
         if (epoch + 1) % cfg.save_every == 0:
-            ckpt_path = f"{cfg.checkpoint_dir}/ckpt_{epoch + 1:04d}.pt"
+            ckpt_path = checkpoint_dir / f"ckpt_{epoch + 1:04d}.pt"
             torch.save(
                 {
                     "epoch": epoch,
@@ -188,5 +206,32 @@ def train(cfg: TrainConfig) -> None:
 
 
 if __name__ == "__main__":
-    resume = sys.argv[1] if len(sys.argv) > 1 else ""
-    train(TrainConfig(resume=resume))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("config", nargs="?", help="config JSON file (configs/*.json)")
+    parser.add_argument("--resume", help="checkpoint path to resume from")
+    args = parser.parse_args()
+
+    if args.resume:
+        ckpt = torch.load(args.resume, map_location="cpu", weights_only=False)
+        cfg: TrainConfig = ckpt["config"]
+        cfg.resume = args.resume
+        # run dir is parent of checkpoints/
+        run_dir = Path(args.resume).parent.parent
+    elif args.config:
+        cfg = TrainConfig.from_json(args.config)
+        run_name = Path(args.config).stem
+        dt = datetime.now().strftime("%Y%m%d_%H%M%S")
+        run_dir = Path("runs") / f"{run_name}_{dt}"
+    else:
+        cfg = TrainConfig()
+        dt = datetime.now().strftime("%Y%m%d_%H%M%S")
+        run_dir = Path("runs") / f"run_{dt}"
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    log_file = open(run_dir / "train.log", "a")
+    sys.stdout = _Tee(sys.__stdout__, log_file)
+    sys.stderr = _Tee(sys.__stderr__, log_file)
+
+    cfg.to_json(run_dir / "config.json")
+    train(cfg, run_dir)

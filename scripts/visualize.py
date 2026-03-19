@@ -21,12 +21,31 @@ _JP_END = _JP_START + _J * 3
 BONE_THICKNESS = 4  # half-width of each bone box in metres
 
 
+def _mat_to_quat(R: np.ndarray) -> list[float]:
+    """3x3 rotation matrix to xyzw quaternion."""
+    trace = R[0, 0] + R[1, 1] + R[2, 2]
+    if trace > 0:
+        s = 0.5 / np.sqrt(trace + 1.0)
+        return [(R[2,1]-R[1,2])*s, (R[0,2]-R[2,0])*s, (R[1,0]-R[0,1])*s, 0.25/s]
+    elif R[0,0] > R[1,1] and R[0,0] > R[2,2]:
+        s = 2.0 * np.sqrt(1.0 + R[0,0] - R[1,1] - R[2,2])
+        return [0.25*s, (R[0,1]+R[1,0])/s, (R[0,2]+R[2,0])/s, (R[2,1]-R[1,2])/s]
+    elif R[1,1] > R[2,2]:
+        s = 2.0 * np.sqrt(1.0 + R[1,1] - R[0,0] - R[2,2])
+        return [(R[0,1]+R[1,0])/s, 0.25*s, (R[1,2]+R[2,1])/s, (R[0,2]-R[2,0])/s]
+    else:
+        s = 2.0 * np.sqrt(1.0 + R[2,2] - R[0,0] - R[1,1])
+        return [(R[0,2]+R[2,0])/s, (R[1,2]+R[2,1])/s, 0.25*s, (R[1,0]-R[0,1])/s]
+
+
 def bone_boxes(
     bones: list[tuple[int, int]], pos: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return (centers, half_sizes, quaternions) for Boxes3D, one box per bone."""
+    """Return (centers, half_sizes, quaternions) for Boxes3D, one box per bone.
+    Uses a look-at rotation with fixed world-up to eliminate twist ambiguity.
+    """
     centers, half_sizes, quats = [], [], []
-    z = np.array([0.0, 0.0, 1.0])
+    world_up = np.array([0.0, 1.0, 0.0])  # Rerun is Z-up, but Y works as reference
     for p, c in bones:
         a, b = pos[p], pos[c]
         center = (a + b) / 2
@@ -35,18 +54,13 @@ def bone_boxes(
         if length < 1e-6:
             quats.append([0.0, 0.0, 0.0, 1.0])
         else:
-            direction /= length
-            axis = np.cross(z, direction)
-            axis_norm = np.linalg.norm(axis)
-            dot = float(np.dot(z, direction))
-            if axis_norm < 1e-6:
-                quat = [0.0, 0.0, 0.0, 1.0] if dot > 0 else [1.0, 0.0, 0.0, 0.0]
-            else:
-                axis /= axis_norm
-                angle = np.arccos(np.clip(dot, -1.0, 1.0))
-                s = np.sin(angle / 2)
-                quat = [axis[0] * s, axis[1] * s, axis[2] * s, np.cos(angle / 2)]
-            quats.append(quat)
+            fwd = direction / length  # bone axis → local Z
+            ref_up = world_up if abs(np.dot(fwd, world_up)) < 0.99 else np.array([1.0, 0.0, 0.0])
+            right = np.cross(ref_up, fwd)
+            right /= np.linalg.norm(right)
+            up = np.cross(fwd, right)
+            R = np.stack([right, up, fwd], axis=1)  # columns: X, Y, Z axes
+            quats.append(_mat_to_quat(R))
         centers.append(center)
         half_sizes.append([BONE_THICKNESS, BONE_THICKNESS, length / 2])
     return np.array(centers), np.array(half_sizes), np.array(quats)

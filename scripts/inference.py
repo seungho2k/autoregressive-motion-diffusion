@@ -1,16 +1,24 @@
 import sys
-import os
+from pathlib import Path
 
 import torch
+from tqdm import tqdm
 
 from dataset.motion_dataset import MotionDataset
 from model.config import TrainConfig
 from model.diffusion import DDPM
 from model.denoiser import MLPDenoiser
 
-CHECKPOINT_DIR = "checkpoints"
+
 CACHE_DIR = "data/cache"
-SAVE_DIR = "data/inference"
+
+
+def _run_dir_from_ckpt(ckpt_path: str) -> Path:
+    """If checkpoint lives under runs/*/checkpoints/, return runs/*. Otherwise checkpoint's dir."""
+    p = Path(ckpt_path).resolve()
+    if p.parent.name == "checkpoints":
+        return p.parent.parent
+    return p.parent
 
 
 def load_model(
@@ -21,7 +29,7 @@ def load_model(
     model = MLPDenoiser(
         feature_dim=feature_dim,
         time_emb_dim=cfg.time_emb_dim,
-        hidden=cfg.hidden,
+        hidden_dim=cfg.hidden_dim,
         n_layers=cfg.n_layers,
     ).to(device)
     # Prefer EMA weights if available
@@ -53,23 +61,22 @@ def generate(
     x_prev = ds.x_prev[seed_frame].unsqueeze(0).to(device)
 
     frames = [x_prev]
-    for i in range(n_frames):
+    for _ in tqdm(range(n_frames)):
         x_next = ddpm.sample_frame(model, x_prev)
         frames.append(x_next)
         x_prev = x_next
-        if (i + 1) % 10 == 0:
-            print(f"  generated {i + 1}/{n_frames} frames")
 
     motion = torch.cat(frames, dim=0).cpu()  # (n_frames+1, feature_dim)
     return motion, ds.stats
 
 
 if __name__ == "__main__":
-    checkpoint_idx = int(sys.argv[1])
-    checkpoint_path = f"{CHECKPOINT_DIR}/{checkpoint_idx:04d}.pt"
-    motion, stats = generate(checkpoint_path, n_frames=1200)
-    
-    os.makedirs(SAVE_DIR, exist_ok=True)
-    save_path = f"{SAVE_DIR}/generated.pt"
+    checkpoint_path = sys.argv[1]
+    n_frames = int(sys.argv[2]) if len(sys.argv) > 2 else 1200
+
+    motion, stats = generate(checkpoint_path, n_frames=n_frames)
+
+    run_dir = _run_dir_from_ckpt(checkpoint_path)
+    save_path = run_dir / "generated.pt"
     torch.save({"motion": motion, "stats": stats}, save_path)
     print(f"Saved at {save_path} shape={tuple(motion.shape)}")

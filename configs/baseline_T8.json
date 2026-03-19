@@ -1,0 +1,20 @@
+{
+  "cache_dir": "./data/cache",
+  "batch_size": 4096,
+  "lr": 1e-3,
+  "lr_min": 1e-6,
+  "hidden_dim": 1024,
+  "n_layers": 8,
+  "time_emb_dim": 64,
+  "ema_decay": 0.99,
+  "ema_start": 1000,
+  "diffusion_steps": 8,
+  "nr": 3,
+  "initial_teacher_epochs": 2100,
+  "teacher_epochs": 4,
+  "student_epochs": 1,
+  "anneal_times": 10,
+  "end_teacher_epochs": 150,
+  "save_every": 100,
+  "num_workers": 8
+}
