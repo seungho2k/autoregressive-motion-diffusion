@@ -1,4 +1,3 @@
-import sys
 from pathlib import Path
 
 import torch
@@ -32,7 +31,6 @@ def load_model(
         hidden_dim=cfg.hidden_dim,
         n_layers=cfg.n_layers,
     ).to(device)
-    # Prefer EMA weights if available
     state = ckpt.get("ema_model") or ckpt["model"]
     if any(k.startswith("_orig_mod.") for k in state):
         state = {k.removeprefix("_orig_mod."): v for k, v in state.items()}
@@ -43,9 +41,8 @@ def load_model(
 
 def generate(
     ckpt_path: str,
-    n_frames: int = 120,
-    seed_clip: int = 0,
-    seed_frame: int = 0,
+    n_frames: int = 30 * 60,
+    seed_frame: int | None = None,
 ) -> tuple[torch.Tensor, object]:
     device = (
         "cuda"
@@ -57,26 +54,39 @@ def generate(
     model, cfg = load_model(ckpt_path, ds.feature_dim, device)
     ddpm = DDPM(cfg.diffusion_steps).to(device)
 
-    # Seed from a real frame
+    sample_fn = lambda x: ddpm.sample_frame(model, x)
+
+    if seed_frame is None:
+        seed_frame = torch.randint(len(ds.x_prev), (1,)).item()
+        print(f"Seed frame: {seed_frame}")
     x_prev = ds.x_prev[seed_frame].unsqueeze(0).to(device)
 
     frames = [x_prev]
     for _ in tqdm(range(n_frames)):
-        x_next = ddpm.sample_frame(model, x_prev)
+        x_next = sample_fn(x_prev)
         frames.append(x_next)
         x_prev = x_next
 
-    motion = torch.cat(frames, dim=0).cpu()  # (n_frames+1, feature_dim)
+    motion = torch.stack(frames, dim=0).squeeze(1).cpu()  # (n_frames+1, D)
     return motion, ds.stats
 
 
 if __name__ == "__main__":
-    checkpoint_path = sys.argv[1]
-    n_frames = int(sys.argv[2]) if len(sys.argv) > 2 else 1200
+    import argparse
 
-    motion, stats = generate(checkpoint_path, n_frames=n_frames)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("checkpoint", help="checkpoint path")
+    parser.add_argument("--frames", type=int, default=30 * 60)
+    parser.add_argument("--seed-frame", type=int, default=None)
+    args = parser.parse_args()
 
-    run_dir = _run_dir_from_ckpt(checkpoint_path)
+    motion, stats = generate(
+        args.checkpoint,
+        n_frames=args.frames,
+        seed_frame=args.seed_frame,
+    )
+
+    run_dir = _run_dir_from_ckpt(args.checkpoint)
     save_path = run_dir / "generated.pt"
     torch.save({"motion": motion, "stats": stats}, save_path)
     print(f"Saved at {save_path} shape={tuple(motion.shape)}")

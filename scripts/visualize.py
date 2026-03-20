@@ -1,5 +1,3 @@
-import sys
-
 import numpy as np
 import torch
 import rerun as rr
@@ -9,7 +7,6 @@ from dataset.features import _collect_joints, _forward_kinematics
 from dataset.normalize import MotionStats
 
 INFERENCE_PATH = "data/inference/generated.pt"
-RERUN_URL = "rerun+http://192.168.0.30:9876/proxy"
 
 # Indices into the flat feature vector
 _ROOT_LV = slice(0, 2)
@@ -45,7 +42,7 @@ def bone_boxes(
     Uses a look-at rotation with fixed world-up to eliminate twist ambiguity.
     """
     centers, half_sizes, quats = [], [], []
-    world_up = np.array([0.0, 1.0, 0.0])  # Rerun is Z-up, but Y works as reference
+    world_up = np.array([0.0, 0.0, 1.0])  # after Y/Z swap, Z is up in Rerun
     for p, c in bones:
         a, b = pos[p], pos[c]
         center = (a + b) / 2
@@ -146,7 +143,7 @@ def visualize(generated_pt: str, bvh_path: str) -> None:
     positions = decode_positions(motion, stats)  # (T, J, 3)
 
     rr.init("motion")
-    rr.connect_grpc(RERUN_URL)
+    rr.save("motion.rrd")
 
     for f, pos in enumerate(positions):
         rr.set_time("frame", sequence=f)
@@ -181,7 +178,7 @@ def visualize_bvh(bvh_path: str) -> None:
     joint_names, positions, _ = _forward_kinematics(bvh)  # (T, J, 3)
 
     rr.init("motion_bvh")
-    rr.connect_grpc(RERUN_URL)
+    rr.save("motion.rrd")
 
     for f, pos in enumerate(positions):
         rr.set_time("frame", sequence=f)
@@ -207,10 +204,14 @@ def visualize_bvh(bvh_path: str) -> None:
 
 
 if __name__ == "__main__":
-    args = sys.argv[1:]
-    if len(args) == 1 and args[0].endswith(".bvh"):
-        visualize_bvh(args[0])
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("input", nargs="?", help=".pt or .bvh file")
+    parser.add_argument("bvh", nargs="?", default="./data/lafan1/walk1_subject1.bvh")
+    args = parser.parse_args()
+
+    if args.input and args.input.endswith(".bvh"):
+        visualize_bvh(args.input)
     else:
-        pt = args[0] if args else INFERENCE_PATH
-        bvh = args[1] if len(args) > 1 else "./data/lafan1/walk1_subject1.bvh"
-        visualize(pt, bvh)
+        pt = args.input or INFERENCE_PATH
+        visualize(pt, args.bvh)
