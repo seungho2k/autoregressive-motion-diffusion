@@ -56,20 +56,34 @@ class MotionStats:
 
 
 def compute_stats(clips: list[MotionFeatures]) -> MotionStats:
-    """Compute per-feature mean and std across all clips."""
-
-    def stat(arrays: list[np.ndarray]) -> FeatureStat:
-        data = np.concatenate(arrays, axis=0)
-        return FeatureStat(mean=data.mean(axis=0), std=data.std(axis=0))
+    def stat(arrays) -> FeatureStat:
+        # Welford's online algorithm — O(1) memory per feature
+        n = 0
+        mean = np.zeros(1, dtype=np.float64)
+        M2 = np.zeros(1, dtype=np.float64)
+        for x in arrays:
+            x = x.astype(np.float64)
+            if n == 0:
+                mean = np.zeros(x.shape[1:], dtype=np.float64)
+                M2 = np.zeros(x.shape[1:], dtype=np.float64)
+            for row in x:
+                n += 1
+                delta = row - mean
+                mean += delta / n
+                M2 += delta * (row - mean)
+        return FeatureStat(
+            mean=mean.astype(np.float32),
+            std=np.sqrt(M2 / n).astype(np.float32),
+        )
 
     return MotionStats(
-        root_linear_velocity=stat([c.root_linear_velocity for c in clips]),
+        root_linear_velocity=stat(c.root_linear_velocity for c in clips),
         root_angular_velocity=stat(
-            [c.root_angular_velocity[:, np.newaxis] for c in clips]
+            c.root_angular_velocity[:, np.newaxis] for c in clips
         ),
-        joint_positions=stat([c.joint_positions for c in clips]),
-        joint_velocities=stat([c.joint_velocities for c in clips]),
-        joint_orientations=stat([c.joint_orientations for c in clips]),
+        joint_positions=stat(c.joint_positions for c in clips),
+        joint_velocities=stat(c.joint_velocities for c in clips),
+        joint_orientations=stat(c.joint_orientations for c in clips),
     )
 
 

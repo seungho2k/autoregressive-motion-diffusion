@@ -21,18 +21,15 @@ class MLPDenoiser(nn.Module):
             nn.Linear(time_emb_dim, time_emb_dim),
         )
 
-        # Initial projection
         in_dim = feature_dim * 2 + time_emb_dim
         self.initial = nn.Linear(in_dim, hidden_dim)
 
-        # Hidden layers: [LayerNorm, SiLU, and Linear] x n_layers
         self.norms = nn.ModuleList([nn.LayerNorm(hidden_dim) for _ in range(n_layers)])
         self.activation = nn.SiLU()
         self.blocks = nn.ModuleList(
             [nn.Linear(hidden_dim + in_dim, hidden_dim) for _ in range(n_layers)]
         )
 
-        # Final output layer
         self.final = nn.Linear(hidden_dim + in_dim, feature_dim)
 
     def forward(

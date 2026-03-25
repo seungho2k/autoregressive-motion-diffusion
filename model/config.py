@@ -6,7 +6,7 @@ import torch
 
 @dataclass
 class TrainConfig:
-    cache_dir: str = "./data/cache"
+    cache_dir: str = "./data/cache/lafan1"
     resume: str = ""
     batch_size: int = 4096
     lr: float = 1e-3
@@ -17,9 +17,8 @@ class TrainConfig:
     ema_decay: float = 0.99
     ema_start: int = 1000
     diffusion_steps: int = 8
-    nr: int = 3  # rollout length
+    nr: int = 3
 
-    # Training schedule:
     initial_teacher_epochs: int = 2100
     teacher_epochs: int = 4
     student_epochs: int = 1
@@ -38,8 +37,8 @@ class TrainConfig:
     def from_json(cls, path: str) -> "TrainConfig":
         with open(path) as f:
             data = json.load(f)
-        data.pop("device", None)  # resolved at runtime
-        data.pop("resume", None)  # runtime argument
+        data.pop("device", None)
+        data.pop("resume", None)
         return cls(**data)
 
     def to_json(self, path) -> None:

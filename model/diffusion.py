@@ -6,7 +6,7 @@ import torch.nn.functional as F
 
 
 def _cosine_betas(T: int, s: float = 0.008) -> torch.Tensor:
-    """Cosine noise schedule(Nichol & Dhariwal 2021)"""
+    """Cosine noise schedule (Nichol & Dhariwal 2021)."""
     t = torch.arange(T + 1, dtype=torch.float64)
     f = torch.cos(((t / T) + s) / (1.0 + s) * math.pi / 2.0) ** 2
     alpha_bar = f / f[0]
@@ -27,7 +27,6 @@ class DDPM:
         self.sqrt_alpha_bar = alpha_bar.sqrt()
         self.sqrt_one_minus_alpha_bar = (1.0 - alpha_bar).sqrt()
 
-        # for reverse step: (x_t - remove_noise_coeff * eps) * recip_sqrt_alpha
         self.remove_noise_coeff = betas / (1.0 - alpha_bar).sqrt()
         self.recip_sqrt_alpha = (1.0 / alphas).sqrt()
         self.sigma = betas.sqrt()
@@ -48,7 +47,6 @@ class DDPM:
     def q_sample(
         self, x0: torch.Tensor, t: torch.Tensor, noise: torch.Tensor
     ) -> torch.Tensor:
-        """Forward process: x0 -> x_t."""
         s1 = self.sqrt_alpha_bar[t][:, None]
         s2 = self.sqrt_one_minus_alpha_bar[t][:, None]
         return s1 * x0 + s2 * noise
@@ -56,7 +54,6 @@ class DDPM:
     def p_sample(
         self, model: nn.Module, x_prev: torch.Tensor, x_t: torch.Tensor, t: int
     ) -> torch.Tensor:
-        """Reverse diffusion step: x_t -> x_{t-1}."""
         t_batch = torch.full((x_t.shape[0],), t, device=x_t.device, dtype=torch.long)
         pred_noise = model(x_prev, x_t, t_batch)
 
@@ -69,7 +66,6 @@ class DDPM:
 
     @torch.no_grad()
     def sample_frame(self, model: nn.Module, x_prev: torch.Tensor) -> torch.Tensor:
-        """Generate one frame given the previous clean frame."""
         x = torch.randn_like(x_prev)
         for t in reversed(range(self.T)):
             x = self.p_sample(model, x_prev, x, t)
@@ -78,7 +74,6 @@ class DDPM:
     def training_loss(
         self, model: nn.Module, x_prev: torch.Tensor, x0: torch.Tensor
     ) -> torch.Tensor:
-        """Pick a random t, predict the noise, compute L1 loss against the true noise."""
         B = x0.shape[0]
         t = torch.randint(0, self.T, (B,), device=x0.device)
         noise = torch.randn_like(x0)

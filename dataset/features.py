@@ -19,7 +19,6 @@ def _euler_zyx_to_matrix(z_deg: float, y_deg: float, x_deg: float) -> np.ndarray
 
 
 def _collect_joints(node: BVHNode) -> list[BVHNode]:
-    """DFS-order list of all joints."""
     joints = [node]
     for child in node.children:
         joints.extend(_collect_joints(child))
@@ -124,13 +123,12 @@ class MotionFeatures:
 
 
 def extract_features(bvh: BVH) -> MotionFeatures:
-    """Extract motion features from a parsed BVH object."""
     joint_names, positions, rotations = _forward_kinematics(bvh)
     T = positions.shape[0]
-    root = 0  # DFS root is always index 0
+    root = 0
 
     # Root yaw: for R_y(t), R[0,0]=cos(t) and R[0,2]=sin(t)
-    root_rots = rotations[:, root]  # (T, 3, 3)
+    root_rots = rotations[:, root]
     root_yaw = np.arctan2(root_rots[:, 0, 2], root_rots[:, 0, 0])
 
     # Inverse-yaw rotation matrix (T, 3, 3): rotates world -> local frame
@@ -145,8 +143,7 @@ def extract_features(bvh: BVH) -> MotionFeatures:
         axis=-2,
     )  # (T, 3, 3) — transpose of R_y(yaw), i.e. R_y(-yaw)
 
-    # Root planar velocity in local frame via forward differences (per frame, matching reference)
-    root_xz = positions[:, root, [0, 2]]  # (T, 2)
+    root_xz = positions[:, root, [0, 2]]
     vel_world = np.zeros_like(root_xz)
     vel_world[1:] = root_xz[1:] - root_xz[:-1]
     root_linear_velocity = np.stack(
@@ -157,26 +154,23 @@ def extract_features(bvh: BVH) -> MotionFeatures:
         axis=-1,
     )  # (T, 2)
 
-    # Root angular velocity around Y via forward differences (per frame, matching reference)
     unwrapped_yaw = np.unwrap(root_yaw)
     root_angular_velocity = np.zeros(T)
     root_angular_velocity[1:] = unwrapped_yaw[1:] - unwrapped_yaw[:-1]
 
-    # Joint positions: root xz zeroed, then rotated into local frame
     rel_pos = positions.copy()
     rel_pos[:, :, [0, 2]] -= positions[:, root, [0, 2]][:, np.newaxis, :]
     joint_positions = (R_yaw_inv[:, np.newaxis] @ rel_pos[..., np.newaxis])[
         ..., 0
     ]  # (T, J, 3)
 
-    # Joint velocities in local frame via forward differences (per frame, matching reference)
     world_vel = np.zeros_like(positions)
     world_vel[1:] = positions[1:] - positions[:-1]
     joint_velocities = (R_yaw_inv[:, np.newaxis] @ world_vel[..., np.newaxis])[
         ..., 0
     ]  # (T, J, 3)
 
-    # Joint orientations: local = R_yaw_inv @ R_world, stored as 6D
+    # local rotation = R_yaw_inv @ R_world, stored as 6D (first two columns)
     local_rotations = R_yaw_inv[:, np.newaxis] @ rotations  # (T, J, 3, 3)
     joint_orientations = np.concatenate(
         [local_rotations[:, :, :, 0], local_rotations[:, :, :, 1]], axis=-1

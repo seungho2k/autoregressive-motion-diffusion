@@ -1,6 +1,4 @@
 class BVHNode:
-    """Class to represent a node in the BVH hierarchy."""
-
     def __init__(self, name):
         self.name = name
         self.offset = []

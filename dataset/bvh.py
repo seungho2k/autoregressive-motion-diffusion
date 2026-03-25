@@ -2,8 +2,6 @@ from .bvh_node import BVHNode
 
 
 class BVH:
-    """Class to handle motion capture data from BVH files."""
-
     filename: str
     root: BVHNode
     n_frames: int
@@ -33,7 +31,7 @@ class BVH:
                     self.n_frames = int(line.split()[1])
                 elif line.startswith("Frame Time:"):
                     self.frame_time = float(line.split()[2])
-                else:  # Channel values for each frame
+                else:
                     channel_values = list(map(float, line.split()))
                     self.root.add_channel_values(channel_values)
 

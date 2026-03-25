@@ -4,11 +4,9 @@ from torch.utils.data import Dataset
 
 from .cache import load_cache
 from .features import MotionFeatures
-from .normalize import MotionStats
 
 
 def _clip_to_tensor(clip: MotionFeatures) -> torch.Tensor:
-    """Convert all frames of a clip to a (T, feature_dim) tensor."""
     T = clip.n_frames
     return torch.from_numpy(
         np.concatenate(

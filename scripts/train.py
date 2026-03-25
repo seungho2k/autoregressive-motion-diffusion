@@ -78,13 +78,11 @@ def train(cfg: TrainConfig, run_dir: Path) -> None:
     if cfg.device == "cuda":
         model = torch.compile(model)
 
-    # AdamW like reference (trainer_base uses AdamW)
     optimizer = torch.optim.AdamW(raw_model.parameters(), lr=cfg.lr)
 
     schedule = _build_schedule(cfg)
     total_epochs = len(schedule)
 
-    # LR: linear decay from lr to lr_min over total_epochs (matching reference)
     def lr_lambda(epoch: int) -> float:
         return 1.0 - (1.0 - cfg.lr_min / cfg.lr) * epoch / max(total_epochs, 1)
 
@@ -123,11 +121,9 @@ def train(cfg: TrainConfig, run_dir: Path) -> None:
         p_student = schedule[epoch]
 
         for seqs in loader:
-            seqs = seqs.to(cfg.device)  # (B, nr+1, D)
+            seqs = seqs.to(cfg.device)
 
             if p_student == 0.0:
-                # Pure teacher forcing: train on one consecutive pair
-                # (matches reference compute_teacher_loss)
                 x_prev = seqs[:, 0]
                 x_target = seqs[:, 1]
                 loss = ddpm.training_loss(model, x_prev, x_target)
@@ -139,21 +135,14 @@ def train(cfg: TrainConfig, run_dir: Path) -> None:
                 total_loss += loss.item()
 
             else:
-                # Student forcing: rollout with autoregressive conditioning.
-                # For each rollout step, compute both teacher and student losses
-                # (matches reference compute_student_loss with full_T=False).
                 batch_loss_sum = 0.0
-                x_cond = seqs[:, 0]  # start from GT
+                x_cond = seqs[:, 0]
 
                 for step in range(cfg.nr - 1):
                     x_target = seqs[:, step + 1]
 
-                    # Teacher loss: always use GT conditioning
                     loss_teacher = ddpm.training_loss(model, seqs[:, step], x_target)
-
-                    # Student loss: use autoregressive conditioning
                     loss_student = ddpm.training_loss(model, x_cond, x_target)
-
                     loss = loss_teacher + loss_student
 
                     optimizer.zero_grad()
@@ -162,13 +151,11 @@ def train(cfg: TrainConfig, run_dir: Path) -> None:
                     optimizer.step()
                     batch_loss_sum += loss.item()
 
-                    # Generate next conditioning frame (no grad)
                     with torch.no_grad():
                         x_cond = ddpm.sample_frame(model, x_cond)
 
                 total_loss += batch_loss_sum / max(cfg.nr - 1, 1)
 
-            # EMA update (delayed start like reference ema_start=1000)
             ema_step += 1
             if ema_step >= cfg.ema_start:
                 with torch.no_grad():
@@ -215,7 +202,6 @@ if __name__ == "__main__":
         ckpt = torch.load(args.resume, map_location="cpu", weights_only=False)
         cfg: TrainConfig = ckpt["config"]
         cfg.resume = args.resume
-        # run dir is parent of checkpoints/
         run_dir = Path(args.resume).parent.parent
     elif args.config:
         cfg = TrainConfig.from_json(args.config)

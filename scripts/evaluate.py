@@ -1,14 +1,3 @@
-"""
-Evaluate generated motion quality using metrics from the A-MDM paper.
-
-Metrics:
-  bone_error  : mean |generated_bone_length - ref_bone_length| across frames & bones (rigid constraint)
-  jitter      : mean acceleration magnitude (smoothness)
-
-Usage:
-  uv run scripts/evaluate.py runs/.../generated.pt data/lafan1/walk1_subject1.bvh
-"""
-
 import argparse
 
 import numpy as np
@@ -18,15 +7,12 @@ from dataset.bvh import BVH
 from dataset.features import _collect_joints, _forward_kinematics
 from dataset.normalize import MotionStats
 
-# ── feature vector slices (must match motion_dataset.py) ─────────────────────
 _ROOT_LV = slice(0, 2)
 _ROOT_AV = slice(2, 3)
 _J = 22
 _JP_START = 3
 _JP_END = _JP_START + _J * 3
 
-
-# ── position decoding ─────────────────────────────────────────────────────────
 
 def _decode_positions(motion: torch.Tensor, stats: MotionStats) -> np.ndarray:
     """Denormalize + integrate root velocity to recover world-space (T, J, 3)."""
@@ -61,8 +47,6 @@ def _decode_positions(motion: torch.Tensor, stats: MotionStats) -> np.ndarray:
     return np.stack([world_x, world_y, world_z], axis=-1)  # (T, J, 3)
 
 
-# ── bone helpers ──────────────────────────────────────────────────────────────
-
 def _get_bones(bvh: BVH) -> list[tuple[int, int]]:
     joints = _collect_joints(bvh.root)
     name_to_idx = {j.name: i for i, j in enumerate(joints)}
@@ -78,35 +62,26 @@ def _get_bones(bvh: BVH) -> list[tuple[int, int]]:
 
 
 def _bone_lengths(positions: np.ndarray, bones: list[tuple[int, int]]) -> np.ndarray:
-    """Returns (n_bones, T)."""
+    """(n_bones, T)"""
     lengths = np.zeros((len(bones), positions.shape[0]))
     for i, (p, c) in enumerate(bones):
         lengths[i] = np.linalg.norm(positions[:, p] - positions[:, c], axis=-1)
     return lengths
 
 
-# ── metrics ───────────────────────────────────────────────────────────────────
-
 def bone_error(positions: np.ndarray, ref_lengths: np.ndarray,
                bones: list[tuple[int, int]]) -> float:
-    """
-    Rigid constraint error (A-MDM paper: compute_rigid_diff).
-    Mean absolute deviation of bone lengths from reference lengths.
-    ref_lengths: (n_bones,) mean lengths from ground-truth BVH.
-    """
-    gen_lengths = _bone_lengths(positions, bones)          # (n_bones, T)
-    err = np.abs(gen_lengths - ref_lengths[:, None])       # (n_bones, T)
+    """Mean absolute deviation of bone lengths from reference lengths (n_bones,)."""
+    gen_lengths = _bone_lengths(positions, bones)
+    err = np.abs(gen_lengths - ref_lengths[:, None])
     return float(err.mean())
-
 
 
 def jitter(positions: np.ndarray) -> float:
     """Mean acceleration magnitude (second finite difference over time)."""
-    acc = np.diff(positions, n=2, axis=0)                  # (T-2, J, 3)
+    acc = np.diff(positions, n=2, axis=0)
     return float(np.linalg.norm(acc, axis=-1).mean())
 
-
-# ── main ──────────────────────────────────────────────────────────────────────
 
 def evaluate(generated_pt: str, bvh_path: str) -> None:
     data = torch.load(generated_pt, map_location="cpu", weights_only=False)
@@ -116,11 +91,10 @@ def evaluate(generated_pt: str, bvh_path: str) -> None:
     bvh = BVH(bvh_path)
     bones = _get_bones(bvh)
 
-    # Reference bone lengths from ground-truth BVH
-    _, ref_pos, _ = _forward_kinematics(bvh)               # (T_ref, J, 3)
-    ref_lengths = _bone_lengths(ref_pos, bones).mean(axis=-1)  # (n_bones,)
+    _, ref_pos, _ = _forward_kinematics(bvh)
+    ref_lengths = _bone_lengths(ref_pos, bones).mean(axis=-1)
 
-    pos = _decode_positions(motion, stats)                  # (T, J, 3)
+    pos = _decode_positions(motion, stats)
     print(f"frames={motion.shape[0]}")
 
     print(f"\nBone error (rigid)  : {bone_error(pos, ref_lengths, bones):.4f} cm")

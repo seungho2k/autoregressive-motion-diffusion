@@ -8,12 +8,13 @@ from model.config import TrainConfig
 from model.diffusion import DDPM
 from model.denoiser import MLPDenoiser
 
-
-CACHE_DIR = "data/cache"
+DATASETS = {
+    "lafan1": "data/cache/lafan1",
+    "100style": "data/cache/100style",
+}
 
 
 def _run_dir_from_ckpt(ckpt_path: str) -> Path:
-    """If checkpoint lives under runs/*/checkpoints/, return runs/*. Otherwise checkpoint's dir."""
     p = Path(ckpt_path).resolve()
     if p.parent.name == "checkpoints":
         return p.parent.parent
@@ -39,8 +40,9 @@ def load_model(
     return model, cfg
 
 
-def generate(
+def inference(
     ckpt_path: str,
+    cache_dir: str,
     n_frames: int = 30 * 60,
     seed_frame: int | None = None,
 ) -> tuple[torch.Tensor, object]:
@@ -50,24 +52,24 @@ def generate(
         else "mps" if torch.backends.mps.is_available() else "cpu"
     )
 
-    ds = MotionDataset(CACHE_DIR)
+    ds = MotionDataset(cache_dir)
     model, cfg = load_model(ckpt_path, ds.feature_dim, device)
     ddpm = DDPM(cfg.diffusion_steps).to(device)
 
     sample_fn = lambda x: ddpm.sample_frame(model, x)
 
     if seed_frame is None:
-        seed_frame = torch.randint(len(ds.x_prev), (1,)).item()
+        seed_frame = int(torch.randint(len(ds.x_prev), (1,)).item())
         print(f"Seed frame: {seed_frame}")
     x_prev = ds.x_prev[seed_frame].unsqueeze(0).to(device)
 
     frames = [x_prev]
-    for _ in tqdm(range(n_frames)):
+    for _ in tqdm(range(n_frames), desc="Generating frames: ", unit="frame"):
         x_next = sample_fn(x_prev)
         frames.append(x_next)
         x_prev = x_next
 
-    motion = torch.stack(frames, dim=0).squeeze(1).cpu()  # (n_frames+1, D)
+    motion = torch.stack(frames, dim=0).squeeze(1).cpu()
     return motion, ds.stats
 
 
@@ -78,15 +80,17 @@ if __name__ == "__main__":
     parser.add_argument("checkpoint", help="checkpoint path")
     parser.add_argument("--frames", type=int, default=30 * 60)
     parser.add_argument("--seed-frame", type=int, default=None)
+    parser.add_argument("--dataset", choices=DATASETS.keys(), default="lafan1")
     args = parser.parse_args()
 
-    motion, stats = generate(
+    run_dir = _run_dir_from_ckpt(args.checkpoint)
+    save_path = run_dir / "random_sampling.pt"
+
+    motion, stats = inference(
         args.checkpoint,
+        DATASETS[args.dataset],
         n_frames=args.frames,
         seed_frame=args.seed_frame,
     )
-
-    run_dir = _run_dir_from_ckpt(args.checkpoint)
-    save_path = run_dir / "generated.pt"
     torch.save({"motion": motion, "stats": stats}, save_path)
     print(f"Saved at {save_path} shape={tuple(motion.shape)}")

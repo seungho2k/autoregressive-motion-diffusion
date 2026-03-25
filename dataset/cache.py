@@ -1,36 +1,31 @@
 from pathlib import Path
 
 import numpy as np
+from tqdm import tqdm
 
 from .bvh import BVH
 from .features import MotionFeatures, extract_features
 from .normalize import MotionStats, compute_stats, normalize
 
 
-def build_cache(bvh_dir: str | Path, cache_dir: str | Path) -> None:
-    """
-    Extract, normalize, and cache features for all BVH files.
-
-    Writes one .npz per clip and a stats.npz to cache_dir.
-    """
+def build_cache(bvh_dir: str | Path, cache_dir: str | Path, dataset: str = "") -> None:
     bvh_dir = Path(bvh_dir)
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
 
-    bvh_files = sorted(bvh_dir.glob("*.bvh"))
+    bvh_files = sorted(p for p in bvh_dir.rglob("*.bvh") if p.suffix == ".bvh")
     if not bvh_files:
         raise FileNotFoundError(f"No BVH files found in {bvh_dir}")
 
-    print(f"Processing {len(bvh_files)} files...")
+    label = dataset if dataset else bvh_dir.name
     clips: list[tuple[str, MotionFeatures]] = []
-    for path in bvh_files:
+    for path in tqdm(bvh_files, desc=f"Extracting [{label}]", unit="file"):
         clips.append((path.stem, extract_features(BVH(str(path)))))
-        print(f"  {path.name}")
 
     stats = compute_stats([f for _, f in clips])
     stats.save(cache_dir / "stats.npz")
 
-    for name, features in clips:
+    for name, features in tqdm(clips, desc=f"Saving [{label}]", unit="clip"):
         normed = normalize(features, stats)
         np.savez(
             cache_dir / f"{name}.npz",
@@ -43,13 +38,12 @@ def build_cache(bvh_dir: str | Path, cache_dir: str | Path) -> None:
             frame_time=normed.frame_time,
         )
 
-    print(f"Cached {len(clips)} clips to {cache_dir}")
+    print(f"Done: {len(clips)} clips from {bvh_dir} to {cache_dir}")
 
 
 def load_cache(
     cache_dir: str | Path,
 ) -> tuple[list[MotionFeatures], MotionStats]:
-    """Load all cached clips and normalization stats."""
     cache_dir = Path(cache_dir)
     stats = MotionStats.load(cache_dir / "stats.npz")
 
