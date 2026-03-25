@@ -1,5 +1,5 @@
 {
-  "cache_dir": "./data/cache",
+  "cache_dir": "./data/cache/lafan1",
   "batch_size": 4096,
   "lr": 1e-3,
   "lr_min": 1e-6,
@@ -8,7 +8,7 @@
   "time_emb_dim": 64,
   "ema_decay": 0.99,
   "ema_start": 1000,
-  "diffusion_steps": 40,
+  "diffusion_steps": 25,
   "nr": 3,
   "initial_teacher_epochs": 2100,
   "teacher_epochs": 4,
