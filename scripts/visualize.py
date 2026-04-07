@@ -1,6 +1,8 @@
 import numpy as np
 import torch
 import rerun as rr
+import rerun.blueprint as rrb
+from rerun.components import FillMode
 
 from dataset.bvh import BVH
 from dataset.features import _collect_joints, _forward_kinematics
@@ -21,83 +23,63 @@ def _feature_slices(D: int) -> tuple[int, int, int, int]:
     return J, jp_end, jv_end, jo_end
 
 
-BONE_THICKNESS = 4  # half-width of each bone box in metres
+RADIUS = 3.0  # bone/joint radius in BVH world units
 
 
-def _mat_to_quat(R: np.ndarray) -> list[float]:
-    """3x3 rotation matrix to xyzw quaternion."""
-    trace = R[0, 0] + R[1, 1] + R[2, 2]
-    if trace > 0:
-        s = 0.5 / np.sqrt(trace + 1.0)
-        return [
-            (R[2, 1] - R[1, 2]) * s,
-            (R[0, 2] - R[2, 0]) * s,
-            (R[1, 0] - R[0, 1]) * s,
-            0.25 / s,
-        ]
-    elif R[0, 0] > R[1, 1] and R[0, 0] > R[2, 2]:
-        s = 2.0 * np.sqrt(1.0 + R[0, 0] - R[1, 1] - R[2, 2])
-        return [
-            0.25 * s,
-            (R[0, 1] + R[1, 0]) / s,
-            (R[0, 2] + R[2, 0]) / s,
-            (R[2, 1] - R[1, 2]) / s,
-        ]
-    elif R[1, 1] > R[2, 2]:
-        s = 2.0 * np.sqrt(1.0 + R[1, 1] - R[0, 0] - R[2, 2])
-        return [
-            (R[0, 1] + R[1, 0]) / s,
-            0.25 * s,
-            (R[1, 2] + R[2, 1]) / s,
-            (R[0, 2] - R[2, 0]) / s,
-        ]
-    else:
-        s = 2.0 * np.sqrt(1.0 + R[2, 2] - R[0, 0] - R[1, 1])
-        return [
-            (R[0, 2] + R[2, 0]) / s,
-            (R[1, 2] + R[2, 1]) / s,
-            0.25 * s,
-            (R[1, 0] - R[0, 1]) / s,
-        ]
-
-
-def bone_boxes(
-    bones: list[tuple[int, int]], pos: np.ndarray
+def bone_capsules_batched(
+    bones: list[tuple[int, int]], positions: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return (centers, half_sizes, quaternions) for Boxes3D, one box per bone.
-    Uses a look-at rotation with fixed world-up to eliminate twist ambiguity.
+    """Vectorized capsule geometry for all frames at once.
+
+    positions: (T, J, 3) — display coordinate space
+    Returns flattened (T*B,) arrays:
+        lengths:      float32
+        translations: (T*B, 3) float32  — capsule base at parent joint
+        quaternions:  (T*B, 4) float32  — xyzw, aligns local +Z to bone direction
     """
-    centers, half_sizes, quats = [], [], []
-    world_up = np.array([0.0, 0.0, 1.0])  # after Y/Z swap, Z is up in Rerun
-    for p, c in bones:
-        a, b = pos[p], pos[c]
-        center = (a + b) / 2
-        direction = b - a
-        length = np.linalg.norm(direction)
-        if length < 1e-6:
-            quats.append([0.0, 0.0, 0.0, 1.0])
-        else:
-            fwd = direction / length  # bone axis → local Z
-            ref_up = (
-                world_up
-                if abs(np.dot(fwd, world_up)) < 0.99
-                else np.array([1.0, 0.0, 0.0])
-            )
-            right = np.cross(ref_up, fwd)
-            right /= np.linalg.norm(right)
-            up = np.cross(fwd, right)
-            R = np.stack([right, up, fwd], axis=1)  # columns: X, Y, Z axes
-            quats.append(_mat_to_quat(R))
-        centers.append(center)
-        half_sizes.append([BONE_THICKNESS, BONE_THICKNESS, length / 2])
-    return np.array(centers), np.array(half_sizes), np.array(quats)
+    T = positions.shape[0]
+    parents  = np.array([p for p, c in bones], dtype=np.int32)
+    children = np.array([c for p, c in bones], dtype=np.int32)
+
+    a    = positions[:, parents]   # (T, B, 3)
+    b    = positions[:, children]  # (T, B, 3)
+    diff = b - a                   # (T, B, 3)
+    lengths = np.linalg.norm(diff, axis=-1)  # (T, B)
+
+    Z = np.array([0.0, 0.0, 1.0])
+    safe_len = np.where(lengths[..., np.newaxis] > 1e-6, lengths[..., np.newaxis], 1.0)
+    d   = diff / safe_len          # (T, B, 3) unit direction
+    dot = np.clip((d * Z).sum(-1), -1.0, 1.0)  # (T, B)
+
+    # Default: identity quaternion [0, 0, 0, 1]
+    quats = np.zeros((T, len(bones), 4), dtype=np.float32)
+    quats[..., 3] = 1.0
+
+    # 180° rotation around X when bone points opposite to Z
+    flip = dot < -0.9999
+    quats[flip] = [1.0, 0.0, 0.0, 0.0]
+
+    # General case: axis-angle via cross product
+    general = (lengths > 1e-6) & (dot > -0.9999) & (dot < 0.9999)
+    if general.any():
+        axis      = np.cross(Z, d)  # (T, B, 3)
+        axis_norm = np.linalg.norm(axis, axis=-1, keepdims=True)
+        axis      = axis / np.where(axis_norm > 1e-8, axis_norm, 1.0)
+        half      = np.arccos(dot) / 2  # (T, B)
+        quats[general, :3] = (axis * np.sin(half)[..., np.newaxis])[general]
+        quats[general, 3]  = np.cos(half)[general]
+
+    return (
+        lengths.reshape(-1).astype(np.float32),
+        a.reshape(-1, 3).astype(np.float32),
+        quats.reshape(-1, 4),
+    )
 
 
 def get_bone_connections(bvh: BVH) -> list[tuple[int, int]]:
     """Return (parent_idx, child_idx) pairs from the BVH hierarchy."""
     joints = _collect_joints(bvh.root)
     name_to_idx = {j.name: i for i, j in enumerate(joints)}
-
     connections = []
 
     def traverse(node, parent_idx):
@@ -120,11 +102,8 @@ def decode_positions(motion: torch.Tensor, stats: MotionStats) -> np.ndarray:
     rlv = rlv * stats.root_linear_velocity.std + stats.root_linear_velocity.mean
 
     rav = motion[:, _ROOT_AV].numpy()
-    rav = (rav * stats.root_angular_velocity.std + stats.root_angular_velocity.mean)[
-        :, 0
-    ]
+    rav = (rav * stats.root_angular_velocity.std + stats.root_angular_velocity.mean)[:, 0]
 
-    # yaw[t] = sum_{i<t} rav[i]
     root_yaw = np.zeros(T)
     root_yaw[1:] = np.cumsum(rav[:-1])
     cy, sy = np.cos(root_yaw), np.sin(root_yaw)
@@ -136,10 +115,10 @@ def decode_positions(motion: torch.Tensor, stats: MotionStats) -> np.ndarray:
     root_x[1:] = np.cumsum(vwx[:-1])
     root_z[1:] = np.cumsum(vwz[:-1])
 
-    jp = motion[:, 3:jp_end].numpy()
+    jp   = motion[:, 3:jp_end].numpy()
     mean = stats.joint_positions.mean.reshape(1, -1)
-    std = stats.joint_positions.std.reshape(1, -1)
-    jp = (jp * std + mean).reshape(T, J, 3)
+    std  = stats.joint_positions.std.reshape(1, -1)
+    jp   = (jp * std + mean).reshape(T, J, 3)
 
     world_x = cy[:, None] * jp[:, :, 0] - sy[:, None] * jp[:, :, 2] + root_x[:, None]
     world_y = jp[:, :, 1]
@@ -218,7 +197,7 @@ def decode_positions_from_angles(
         + stats.joint_orientations.mean.reshape(1, -1)
     ).reshape(T, J, 6)
 
-    R_local = _6d_to_matrix(jo)  # (T, J, 3, 3) in local yaw frame
+    R_local = _6d_to_matrix(jo)  # (T, J, 3, 3)
 
     zeros, ones = np.zeros(T), np.ones(T)
     R_yaw = np.stack(
@@ -244,90 +223,102 @@ def decode_positions_from_angles(
     return positions  # (T, J, 3)
 
 
+def _log_skeleton_batch(
+    entity_prefix: str,
+    positions: np.ndarray,
+    bones: list[tuple[int, int]],
+    times_arr: np.ndarray,
+) -> None:
+    """Send all frames for one skeleton in two send_columns calls."""
+    T, _, _ = positions.shape
+    B = len(bones)
+
+    # Bones
+    lengths, translations, quats = bone_capsules_batched(bones, positions)
+    fill_modes = np.array([FillMode.Solid] * (T * B))
+    rr.send_columns(
+        f"{entity_prefix}/bones",
+        indexes=[rr.TimeColumn("time", duration=times_arr)],
+        columns=rr.Capsules3D.columns(
+            lengths=lengths,
+            radii=np.full(T * B, RADIUS, dtype=np.float32),
+            translations=translations,
+            quaternions=quats,
+            colors=np.tile(np.array([255, 255, 255, 255], dtype=np.uint8), (T * B, 1)),
+            fill_mode=fill_modes,
+        ).partition(lengths=[B] * T),
+    )
+
+
 def visualize(generated_pt: str, bvh_path: str, mode: str = "position") -> None:
     data = torch.load(generated_pt, map_location="cpu", weights_only=False)
     motion: torch.Tensor = data["motion"]
     stats: MotionStats = data["stats"]
+    frame_time: float = data.get("frame_time", 1 / 30)
+
+    # Support old single-sequence format (T, D) -> (1, T, D)
+    if motion.dim() == 2:
+        motion = motion.unsqueeze(0)
 
     bvh = BVH(bvh_path)
     bones = get_bone_connections(bvh)
-    joints = _collect_joints(bvh.root)
-    joint_names = [j.name for j in joints]
 
-    if mode == "angle":
-        positions = decode_positions_from_angles(motion, stats, bvh)
-    else:
-        positions = decode_positions(motion, stats)  # (T, J, 3)
+    all_positions = []
+    for k in range(motion.shape[0]):
+        if mode == "angle":
+            pos = decode_positions_from_angles(motion[k], stats, bvh)
+        else:
+            pos = decode_positions(motion[k], stats)
+        all_positions.append(pos)
 
     rr.init("motion")
     rr.serve_grpc(grpc_port=9876)
     rr.serve_web_viewer(web_port=9090, open_browser=False)
+    rr.send_blueprint(rrb.Blueprint(rrb.Spatial3DView(background=[0, 0, 0, 255], eye_controls=rrb.EyeControls3D(look_target=(0.0, 0.0, 0.0)))))
 
-    for f, pos in enumerate(positions):
-        rr.set_time("frame", sequence=f)
-
-        pos = pos[:, [0, 2, 1]]  # swap Y/Z: BVH Y-up -> Rerun Z-up
-
+    target: np.ndarray | None = data.get("target")
+    if target is not None:
+        # BVH (X, Z) -> Rerun (X, Z, 0) after Y/Z swap
         rr.log(
-            "skeleton/joints",
+            "target",
             rr.Points3D(
-                pos,
-                labels=joint_names,
-                radii=0.02,
+                [[float(target[0]), float(target[1]), 0.0]],
+                radii=RADIUS * 3,
+                colors=[[255, 50, 50, 255]],
             ),
+            static=True,
         )
 
-        centers, half_sizes, quats = bone_boxes(bones, pos)
-        rr.log(
-            "skeleton/bones",
-            rr.Boxes3D(
-                centers=centers,
-                half_sizes=half_sizes,
-                quaternions=[rr.Quaternion(xyzw=q) for q in quats],
-                fill_mode="solid",
-                colors=[255, 255, 255, 255],
-            ),
-        )
+    T = all_positions[0].shape[0]
+    times_arr = np.arange(T, dtype=np.float64) * frame_time
+
+    for k, positions in enumerate(all_positions):
+        pos_rr = positions[:, :, [0, 2, 1]]  # swap Y/Z: BVH Y-up -> Rerun Z-up
+        _log_skeleton_batch(f"skeleton_{k}", pos_rr, bones, times_arr)
 
 
 def visualize_bvh(bvh_path: str) -> None:
     bvh = BVH(bvh_path)
     bones = get_bone_connections(bvh)
-    joint_names, positions, _ = _forward_kinematics(bvh)  # (T, J, 3)
+    _, positions, _ = _forward_kinematics(bvh)  # (T, J, 3)
 
     rr.init("motion_bvh")
     rr.serve_grpc(grpc_port=9876)
     rr.serve_web_viewer(web_port=9090, open_browser=False)
+    rr.send_blueprint(rrb.Blueprint(rrb.Spatial3DView(background=[0, 0, 0, 255], eye_controls=rrb.EyeControls3D(look_target=(0.0, 0.0, 0.0)))))
 
-    for f, pos in enumerate(positions):
-        rr.set_time("frame", sequence=f)
-
-        pos = pos[:, [0, 2, 1]]  # swap Y/Z: BVH Y-up -> Rerun Z-up
-
-        rr.log(
-            "skeleton/joints",
-            rr.Points3D(pos, labels=joint_names, radii=0.02),
-        )
-
-        centers, half_sizes, quats = bone_boxes(bones, pos)
-        rr.log(
-            "skeleton/bones",
-            rr.Boxes3D(
-                centers=centers,
-                half_sizes=half_sizes,
-                quaternions=[rr.Quaternion(xyzw=q) for q in quats],
-                fill_mode="solid",
-                colors=[255, 255, 255, 255],
-            ),
-        )
+    T = positions.shape[0]
+    times_arr = np.arange(T, dtype=np.float64) * bvh.frame_time
+    pos_rr = positions[:, :, [0, 2, 1]]  # swap Y/Z: BVH Y-up -> Rerun Z-up
+    _log_skeleton_batch("skeleton", pos_rr, bones, times_arr)
 
 
 if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("input", nargs="?", help=".pt or .bvh file")
-    parser.add_argument("bvh", nargs="?", default="./data/lafan1/walk1_subject1.bvh")
+    parser.add_argument("--input", help=".pt or .bvh file")
+    parser.add_argument("--bvh", default="./data/lafan1/walk1_subject1.bvh")
     parser.add_argument("--mode", choices=["position", "angle"], default="position")
     args = parser.parse_args()
 

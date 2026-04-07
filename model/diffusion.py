@@ -73,10 +73,15 @@ class DDPM:
 
     def training_loss(
         self, model: nn.Module, x_prev: torch.Tensor, x0: torch.Tensor
-    ) -> torch.Tensor:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         B = x0.shape[0]
         t = torch.randint(0, self.T, (B,), device=x0.device)
         noise = torch.randn_like(x0)
         x_t = self.q_sample(x0, t, noise)
         pred_noise = model(x_prev, x_t, t)
-        return F.l1_loss(pred_noise, noise)
+        loss = F.l1_loss(pred_noise, noise)
+        # x0 estimate: x0 = (x_t - sqrt(1-αbar) * ε) / sqrt(αbar)
+        pred_x0 = (
+            x_t - self.sqrt_one_minus_alpha_bar[t][:, None] * pred_noise
+        ) * (1.0 / self.sqrt_alpha_bar[t][:, None])
+        return loss, pred_x0

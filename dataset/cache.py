@@ -7,6 +7,12 @@ from .bvh import BVH
 from .features import MotionFeatures, extract_features
 from .normalize import MotionStats, compute_stats, normalize
 
+# Heading correction: aligns local X axis with character forward direction.
+_ROOT_ROT_OFFSET: dict[str, float] = {
+    "lafan1": -90.0,
+    "100style": 180.0,
+}
+
 
 def build_cache(bvh_dir: str | Path, cache_dir: str | Path, dataset: str = "") -> None:
     bvh_dir = Path(bvh_dir)
@@ -17,10 +23,11 @@ def build_cache(bvh_dir: str | Path, cache_dir: str | Path, dataset: str = "") -
     if not bvh_files:
         raise FileNotFoundError(f"No BVH files found in {bvh_dir}")
 
+    rot_offset = _ROOT_ROT_OFFSET.get(dataset, 0.0)
     label = dataset if dataset else bvh_dir.name
     clips: list[tuple[str, MotionFeatures]] = []
     for path in tqdm(bvh_files, desc=f"Extracting [{label}]", unit="file"):
-        clips.append((path.stem, extract_features(BVH(str(path)))))
+        clips.append((path.stem, extract_features(BVH(str(path)), rot_offset)))
 
     stats = compute_stats([f for _, f in clips])
     stats.save(cache_dir / "stats.npz")

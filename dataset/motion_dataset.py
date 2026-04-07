@@ -34,6 +34,7 @@ class MotionDataset(Dataset):
 
         tensors = [_clip_to_tensor(c) for c in clips]
         self.feature_dim = tensors[0].shape[-1]
+        self.frame_time = clips[0].frame_time
         self.seq_len = seq_len
 
         seqs = []

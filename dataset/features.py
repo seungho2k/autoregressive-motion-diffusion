@@ -122,14 +122,19 @@ class MotionFeatures:
         )
 
 
-def extract_features(bvh: BVH) -> MotionFeatures:
+def extract_features(bvh: BVH, root_rot_offset_deg: float = 0.0) -> MotionFeatures:
     joint_names, positions, rotations = _forward_kinematics(bvh)
     T = positions.shape[0]
     root = 0
 
+    # Floor the character: subtract initial minimum joint height so y=0 is ground level.
+    y_floor = np.min(positions[0, :, 1])
+    positions[:, :, 1] -= y_floor
+
     # Root yaw: for R_y(t), R[0,0]=cos(t) and R[0,2]=sin(t)
     root_rots = rotations[:, root]
     root_yaw = np.arctan2(root_rots[:, 0, 2], root_rots[:, 0, 0])
+    root_yaw += np.radians(root_rot_offset_deg)
 
     # Inverse-yaw rotation matrix (T, 3, 3): rotates world -> local frame
     cy, sy = np.cos(root_yaw), np.sin(root_yaw)

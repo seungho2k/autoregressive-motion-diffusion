@@ -103,8 +103,8 @@ def evaluate(generated_pt: str, bvh_path: str) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("generated_pt", help="path to generated.pt")
-    parser.add_argument("bvh", nargs="?", default="./data/lafan1/walk1_subject1.bvh",
+    parser.add_argument("--generated-pt", required=True, help="path to generated.pt")
+    parser.add_argument("--bvh", default="./data/lafan1/walk1_subject1.bvh",
                         help="reference BVH for bone topology and rest lengths")
     args = parser.parse_args()
     evaluate(args.generated_pt, args.bvh)

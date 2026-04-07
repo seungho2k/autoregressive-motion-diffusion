@@ -86,8 +86,6 @@ def train(cfg: TrainConfig, run_dir: Path) -> None:
     def lr_lambda(epoch: int) -> float:
         return 1.0 - (1.0 - cfg.lr_min / cfg.lr) * epoch / max(total_epochs, 1)
 
-    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
-
     start_epoch = 0
     ema_step = 0
 
@@ -101,9 +99,11 @@ def train(cfg: TrainConfig, run_dir: Path) -> None:
         optimizer.load_state_dict(ckpt["optimizer"])
         start_epoch = ckpt["epoch"] + 1
         ema_step = ckpt.get("ema_step", 0)
-        for _ in range(start_epoch):
-            scheduler.step()
         print(f"Resumed from {cfg.resume} (epoch {start_epoch})")
+
+    scheduler = torch.optim.lr_scheduler.LambdaLR(
+        optimizer, lr_lambda, last_epoch=start_epoch - 1
+    )
 
     n_params = sum(p.numel() for p in raw_model.parameters())
     print(
@@ -126,13 +126,19 @@ def train(cfg: TrainConfig, run_dir: Path) -> None:
             if p_student == 0.0:
                 x_prev = seqs[:, 0]
                 x_target = seqs[:, 1]
-                loss = ddpm.training_loss(model, x_prev, x_target)
+                loss, _ = ddpm.training_loss(model, x_prev, x_target)
 
                 optimizer.zero_grad()
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(raw_model.parameters(), 1.0)
                 optimizer.step()
                 total_loss += loss.item()
+
+                ema_step += 1
+                if ema_step >= cfg.ema_start:
+                    with torch.no_grad():
+                        for ema_p, p in zip(ema_model.parameters(), raw_model.parameters()):
+                            ema_p.lerp_(p, 1.0 - cfg.ema_decay)
 
             else:
                 batch_loss_sum = 0.0
@@ -141,8 +147,8 @@ def train(cfg: TrainConfig, run_dir: Path) -> None:
                 for step in range(cfg.nr - 1):
                     x_target = seqs[:, step + 1]
 
-                    loss_teacher = ddpm.training_loss(model, seqs[:, step], x_target)
-                    loss_student = ddpm.training_loss(model, x_cond, x_target)
+                    loss_teacher, _ = ddpm.training_loss(model, seqs[:, step], x_target)
+                    loss_student, pred_x0 = ddpm.training_loss(model, x_cond, x_target)
                     loss = loss_teacher + loss_student
 
                     optimizer.zero_grad()
@@ -151,16 +157,15 @@ def train(cfg: TrainConfig, run_dir: Path) -> None:
                     optimizer.step()
                     batch_loss_sum += loss.item()
 
-                    with torch.no_grad():
-                        x_cond = ddpm.sample_frame(model, x_cond)
+                    x_cond = pred_x0.detach()
+
+                    ema_step += 1
+                    if ema_step >= cfg.ema_start:
+                        with torch.no_grad():
+                            for ema_p, p in zip(ema_model.parameters(), raw_model.parameters()):
+                                ema_p.lerp_(p, 1.0 - cfg.ema_decay)
 
                 total_loss += batch_loss_sum / max(cfg.nr - 1, 1)
-
-            ema_step += 1
-            if ema_step >= cfg.ema_start:
-                with torch.no_grad():
-                    for ema_p, p in zip(ema_model.parameters(), raw_model.parameters()):
-                        ema_p.lerp_(p, 1.0 - cfg.ema_decay)
 
         scheduler.step()
 
@@ -177,7 +182,7 @@ def train(cfg: TrainConfig, run_dir: Path) -> None:
         )
 
         if (epoch + 1) % cfg.save_every == 0:
-            ckpt_path = checkpoint_dir / f"ckpt_{epoch + 1:04d}.pt"
+            ckpt_path = checkpoint_dir / f"epoch_{epoch + 1:04d}.pt"
             torch.save(
                 {
                     "epoch": epoch,
@@ -194,7 +199,7 @@ def train(cfg: TrainConfig, run_dir: Path) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("config", nargs="?", help="config JSON file (configs/*.json)")
+    parser.add_argument("--config", help="config JSON file (configs/*.json)")
     parser.add_argument("--resume", help="checkpoint path to resume from")
     args = parser.parse_args()
 
