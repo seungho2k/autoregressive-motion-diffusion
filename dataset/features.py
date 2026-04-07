@@ -6,16 +6,25 @@ from .bvh import BVH
 from .bvh_node import BVHNode
 
 
-def _euler_zyx_to_matrix(z_deg: float, y_deg: float, x_deg: float) -> np.ndarray:
-    """ZYX Euler angles (degrees) to 3x3 rotation matrix."""
-    z, y, x = np.radians([z_deg, y_deg, x_deg])
-    cz, sz = np.cos(z), np.sin(z)
-    cy, sy = np.cos(y), np.sin(y)
-    cx, sx = np.cos(x), np.sin(x)
-    Rz = np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]])
-    Ry = np.array([[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]])
-    Rx = np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]])
-    return Rz @ Ry @ Rx
+def _euler_to_matrix(channels: list[str], val: dict) -> np.ndarray:
+    """Build a rotation matrix from BVH channel values respecting channel order.
+
+    BVH uses intrinsic rotations applied in the order the channels are listed.
+    Different datasets use different orders (e.g. lafan1: ZYX, 100style: YXZ),
+    so we read the order from the node's channel list rather than hardcoding it.
+    """
+    R = np.eye(3)
+    for ch in channels:
+        angle = np.radians(val[ch])
+        c, s = np.cos(angle), np.sin(angle)
+        if ch == "Xrotation":
+            Ri = np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
+        elif ch == "Yrotation":
+            Ri = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+        else:  # Zrotation
+            Ri = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+        R = R @ Ri
+    return R
 
 
 def _collect_joints(node: BVHNode) -> list[BVHNode]:
@@ -57,9 +66,8 @@ def _forward_kinematics(
         else:
             world_pos = parent_pos + parent_rot @ np.array(node.offset)
 
-        local_rot = _euler_zyx_to_matrix(
-            val["Zrotation"], val["Yrotation"], val["Xrotation"]
-        )
+        rot_channels = [c for c in node.channels if c.endswith("rotation")]
+        local_rot = _euler_to_matrix(rot_channels, val)
         world_rot = parent_rot @ local_rot
 
         positions[f, idx] = world_pos
