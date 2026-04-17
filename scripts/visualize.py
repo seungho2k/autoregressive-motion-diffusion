@@ -4,8 +4,11 @@ import rerun as rr
 import rerun.blueprint as rrb
 from rerun.components import FillMode
 
+from pathlib import Path
+
 from dataset.bvh import BVH
 from dataset.features import _collect_joints, _forward_kinematics
+from dataset.motion_dataset import _clip_to_tensor
 from dataset.normalize import MotionStats
 
 INFERENCE_PATH = "data/inference/generated.pt"
@@ -104,16 +107,14 @@ def decode_positions(motion: torch.Tensor, stats: MotionStats) -> np.ndarray:
     rav = motion[:, _ROOT_AV].numpy()
     rav = (rav * stats.root_angular_velocity.std + stats.root_angular_velocity.mean)[:, 0]
 
-    root_yaw = np.zeros(T)
-    root_yaw[1:] = np.cumsum(rav[:-1])
+    # rlv[t] is in local frame at yaw[t] = yaw[t-1] + rav[t], so use new yaw.
+    root_yaw = np.cumsum(rav)
     cy, sy = np.cos(root_yaw), np.sin(root_yaw)
 
     vwx = cy * rlv[:, 0] - sy * rlv[:, 1]
     vwz = sy * rlv[:, 0] + cy * rlv[:, 1]
-    root_x = np.zeros(T)
-    root_z = np.zeros(T)
-    root_x[1:] = np.cumsum(vwx[:-1])
-    root_z[1:] = np.cumsum(vwz[:-1])
+    root_x = np.cumsum(vwx)
+    root_z = np.cumsum(vwz)
 
     jp   = motion[:, 3:jp_end].numpy()
     mean = stats.joint_positions.mean.reshape(1, -1)
@@ -174,16 +175,14 @@ def decode_positions_from_angles(
         + stats.root_angular_velocity.mean
     )[:, 0]
 
-    root_yaw = np.zeros(T)
-    root_yaw[1:] = np.cumsum(rav[:-1])
+    # rlv[t] is in local frame at yaw[t] = yaw[t-1] + rav[t], so use new yaw.
+    root_yaw = np.cumsum(rav)
     cy, sy = np.cos(root_yaw), np.sin(root_yaw)
 
     vwx = cy * rlv[:, 0] - sy * rlv[:, 1]
     vwz = sy * rlv[:, 0] + cy * rlv[:, 1]
-    root_x = np.zeros(T)
-    root_z = np.zeros(T)
-    root_x[1:] = np.cumsum(vwx[:-1])
-    root_z[1:] = np.cumsum(vwz[:-1])
+    root_x = np.cumsum(vwx)
+    root_z = np.cumsum(vwz)
 
     jp_raw = motion[:, 3:jp_end].numpy()
     jp = (
@@ -228,12 +227,13 @@ def _log_skeleton_batch(
     positions: np.ndarray,
     bones: list[tuple[int, int]],
     times_arr: np.ndarray,
+    color: list[int] | None = None,
 ) -> None:
-    """Send all frames for one skeleton in two send_columns calls."""
+    """Send all frames for one skeleton in a single send_columns call."""
     T, _, _ = positions.shape
     B = len(bones)
+    rgba = np.array(color or [255, 255, 255, 255], dtype=np.uint8)
 
-    # Bones
     lengths, translations, quats = bone_capsules_batched(bones, positions)
     fill_modes = np.array([FillMode.Solid] * (T * B))
     rr.send_columns(
@@ -244,7 +244,7 @@ def _log_skeleton_batch(
             radii=np.full(T * B, RADIUS, dtype=np.float32),
             translations=translations,
             quaternions=quats,
-            colors=np.tile(np.array([255, 255, 255, 255], dtype=np.uint8), (T * B, 1)),
+            colors=np.tile(rgba, (T * B, 1)),
             fill_mode=fill_modes,
         ).partition(lengths=[B] * T),
     )
@@ -274,6 +274,7 @@ def visualize(generated_pt: str, bvh_path: str, mode: str = "position") -> None:
     rr.init("motion")
     rr.serve_grpc(grpc_port=9876)
     rr.serve_web_viewer(web_port=9090, open_browser=False)
+
     rr.send_blueprint(rrb.Blueprint(rrb.Spatial3DView(background=[0, 0, 0, 255], eye_controls=rrb.EyeControls3D(look_target=(0.0, 0.0, 0.0)))))
 
     target: np.ndarray | None = data.get("target")
@@ -297,6 +298,104 @@ def visualize(generated_pt: str, bvh_path: str, mode: str = "position") -> None:
         _log_skeleton_batch(f"skeleton_{k}", pos_rr, bones, times_arr)
 
 
+def _align_bvh_to_origin(positions: np.ndarray, rotations: np.ndarray,
+                          rot_offset_deg: float = 0.0) -> np.ndarray:
+    """Normalize raw BVH positions to match the decode_positions reference frame.
+
+    decode_positions always reconstructs with:
+      - root XZ starting at origin
+      - initial yaw = 0  (character facing +X in BVH space)
+      - Y floored to 0
+
+    We apply the same transforms to the raw BVH so both can be overlaid.
+    """
+    pos = positions.copy().astype(np.float64)
+
+    # Floor Y
+    pos[:, :, 1] -= np.min(pos[0, :, 1])
+
+    # Translate XZ so root starts at origin
+    pos[:, :, 0] -= pos[0, 0, 0]
+    pos[:, :, 2] -= pos[0, 0, 2]
+
+    # Rotate around Y to remove initial yaw (same formula as extract_features)
+    R0 = rotations[0, 0]  # (3, 3) root rotation at frame 0
+    initial_yaw = np.arctan2(R0[1, 0], R0[0, 0]) + np.radians(rot_offset_deg)
+    cy, sy = np.cos(-initial_yaw), np.sin(-initial_yaw)
+    x = pos[:, :, 0].copy()
+    z = pos[:, :, 2].copy()
+    pos[:, :, 0] = cy * x - sy * z
+    pos[:, :, 2] = sy * x + cy * z
+
+    return pos.astype(np.float32)
+
+
+def visualize_cache(cache_dir: str, bvh_path: str, clip_name: str | None = None,
+                    rot_offset_deg: float = 0.0) -> None:
+    """Visualize a clip from the cache alongside its aligned raw BVH.
+
+    cache (blue)  — decode_positions applied to the cached normalized features
+    bvh   (white) — raw BVH FK, translated/rotated to the same reference frame
+
+    If the two skeletons don't match, the bug is in feature extraction or
+    the decode_positions round-trip, not the model.
+
+    Use --rot-offset to match the dataset's _ROOT_ROT_OFFSET
+    (100style → 180, lafan1 → -90).
+    """
+    cache_path = Path(cache_dir)
+    stats = MotionStats.load(cache_path / "stats.npz")
+
+    all_npz = sorted(p for p in cache_path.glob("*.npz") if p.name != "stats.npz")
+    if not all_npz:
+        raise FileNotFoundError(f"No clip files found in {cache_dir}")
+    if clip_name is not None:
+        matches = [p for p in all_npz if clip_name in p.stem]
+        if not matches:
+            raise FileNotFoundError(f"No clip matching '{clip_name}' in {cache_dir}")
+        npz_path = matches[0]
+    else:
+        npz_path = all_npz[0]
+    print(f"Cache clip: {npz_path.name}")
+
+    from dataset.features import MotionFeatures
+    d = np.load(npz_path)
+    clip = MotionFeatures(
+        root_linear_velocity=d["root_linear_velocity"],
+        root_angular_velocity=d["root_angular_velocity"],
+        joint_positions=d["joint_positions"],
+        joint_velocities=d["joint_velocities"],
+        joint_orientations=d["joint_orientations"],
+        joint_names=d["joint_names"].tolist(),
+        frame_time=float(d["frame_time"]),
+    )
+    print(f"  {clip.n_frames} frames  {clip.n_joints} joints  rot_offset={rot_offset_deg}°")
+
+    motion = _clip_to_tensor(clip)
+    frame_time = clip.frame_time
+
+    bvh = BVH(bvh_path)
+    bones = get_bone_connections(bvh)
+
+    cache_pos = decode_positions(motion, stats)              # (T, J, 3)
+    _, bvh_pos_raw, bvh_rots = _forward_kinematics(bvh)     # (T_bvh, J, 3/3/3)
+    bvh_pos = _align_bvh_to_origin(bvh_pos_raw, bvh_rots, rot_offset_deg)
+
+    T = min(cache_pos.shape[0], bvh_pos.shape[0])
+    times_arr = np.arange(T, dtype=np.float64) * frame_time
+
+    rr.init("cache_check")
+    rr.serve_grpc(grpc_port=9876)
+    rr.serve_web_viewer(web_port=9090, open_browser=False)
+
+    rr.send_blueprint(rrb.Blueprint(rrb.Spatial3DView(background=[0, 0, 0, 255])))
+
+    _log_skeleton_batch("cache", cache_pos[:T, :, [0, 2, 1]], bones, times_arr,
+                        color=[100, 150, 255, 255])
+    _log_skeleton_batch("bvh",   bvh_pos[:T, :, [0, 2, 1]],  bones, times_arr,
+                        color=[255, 255, 255, 255])
+
+
 def visualize_bvh(bvh_path: str) -> None:
     bvh = BVH(bvh_path)
     bones = get_bone_connections(bvh)
@@ -305,6 +404,7 @@ def visualize_bvh(bvh_path: str) -> None:
     rr.init("motion_bvh")
     rr.serve_grpc(grpc_port=9876)
     rr.serve_web_viewer(web_port=9090, open_browser=False)
+
     rr.send_blueprint(rrb.Blueprint(rrb.Spatial3DView(background=[0, 0, 0, 255], eye_controls=rrb.EyeControls3D(look_target=(0.0, 0.0, 0.0)))))
 
     T = positions.shape[0]
@@ -320,9 +420,17 @@ if __name__ == "__main__":
     parser.add_argument("--input", help=".pt or .bvh file")
     parser.add_argument("--bvh", default="./data/lafan1/walk1_subject1.bvh")
     parser.add_argument("--mode", choices=["position", "angle"], default="position")
+    parser.add_argument("--cache", help="cache directory to visualize (e.g. data/cache/100style)")
+    parser.add_argument("--clip", help="clip name filter for --cache mode (e.g. Angry_FW)")
+    parser.add_argument("--rot-offset", type=float, default=0.0,
+                        help="root rotation offset used when building this cache "
+                             "(100style=180, lafan1=-90)")
     args = parser.parse_args()
 
-    if args.input and args.input.endswith(".bvh"):
+    if args.cache:
+        visualize_cache(args.cache, args.bvh, clip_name=args.clip,
+                        rot_offset_deg=args.rot_offset)
+    elif args.input and args.input.endswith(".bvh"):
         visualize_bvh(args.input)
     else:
         pt = args.input or INFERENCE_PATH
@@ -331,7 +439,7 @@ if __name__ == "__main__":
     host = "seungho-pc.iptime.org"
     grpc_uri = f"rerun+http://{host}:9876/proxy"
     encoded = grpc_uri.replace("rerun+http://", "").replace("/", "%2F")
-    print(f"Open: http://{host}:9090/?url=rerun%2Bhttp%3A%2F%2F{encoded}")
+    print(f"http://{host}:9090/?url=rerun%2Bhttp%3A%2F%2F{encoded}")
     print("Press Ctrl+C to stop.")
     try:
         import time

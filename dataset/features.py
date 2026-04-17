@@ -139,9 +139,11 @@ def extract_features(bvh: BVH, root_rot_offset_deg: float = 0.0) -> MotionFeatur
     y_floor = np.min(positions[0, :, 1])
     positions[:, :, 1] -= y_floor
 
-    # Root yaw: for R_y(t), R[0,0]=cos(t) and R[0,2]=sin(t)
+    # Root yaw: for ZYX (Rz@Ry@Rx), R[0,0]=cz*cy and R[1,0]=sz*cy,
+    # so arctan2(R[1,0], R[0,0]) = z (yaw around world Z/Y-up axis).
+    # arctan2(R[0,2], R[0,0]) is unstable when yaw≈90° (R[0,0]≈0).
     root_rots = rotations[:, root]
-    root_yaw = np.arctan2(root_rots[:, 0, 2], root_rots[:, 0, 0])
+    root_yaw = np.arctan2(root_rots[:, 1, 0], root_rots[:, 0, 0])
     root_yaw += np.radians(root_rot_offset_deg)
 
     # Inverse-yaw rotation matrix (T, 3, 3): rotates world -> local frame

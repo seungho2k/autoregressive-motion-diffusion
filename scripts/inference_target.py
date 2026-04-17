@@ -98,8 +98,10 @@ def generate_task_multi(
         rlv = cands_np[:, :, :2] * rlv_std + rlv_mean                     # (P, N, 2)
         rav = (cands_np[:, :, 2:3] * rav_std + rav_mean)[:, :, 0]         # (P, N)
 
-        cy = np.cos(yaws)[:, None]  # (P, 1)
-        sy = np.sin(yaws)[:, None]
+        # rlv[t] is in local frame at new yaw (yaw[t-1] + rav[t]), so rotate by new yaw.
+        next_yaws = yaws[:, None] + rav                                     # (P, N)
+        cy = np.cos(next_yaws)                                              # (P, N)
+        sy = np.sin(next_yaws)
         dx = cy * rlv[:, :, 0] - sy * rlv[:, :, 1]                        # (P, N)
         dz = sy * rlv[:, :, 0] + cy * rlv[:, :, 1]
         next_xzs = root_xzs[:, None, :] + np.stack([dx, dz], axis=-1)     # (P, N, 2)
@@ -113,7 +115,7 @@ def generate_task_multi(
             x_next = candidates[p, b]
             new_x_prev.append(x_next)
             if not done[p]:
-                yaws[p] = (yaws[p] + float(rav[p, b])) % (2 * np.pi)
+                yaws[p] = float(next_yaws[p, b]) % (2 * np.pi)
                 root_xzs[p] = next_xzs[p, b]
                 frames[p].append(x_next.unsqueeze(0).cpu())
                 if np.linalg.norm(root_xzs[p] - target) < reach_threshold:
@@ -129,7 +131,8 @@ def generate_task_multi(
             if not done[p]:
                 print(f"  path {p + 1} max frames reached  dist={np.linalg.norm(root_xzs[p] - target):.1f} cm")
 
-    return [torch.cat(fs, dim=0) for fs in frames], ds.stats, ds.frame_time, target
+    paths = [torch.cat(fs, dim=0) for fs in frames]
+    return paths, ds.stats, ds.frame_time, target
 
 
 if __name__ == "__main__":
@@ -161,7 +164,7 @@ if __name__ == "__main__":
     )
 
     run_dir = _run_dir_from_ckpt(args.checkpoint)
-    save_path = run_dir / "generated_task.pt"
+    save_path = run_dir / "target_reaching.pt"
 
     lengths = [p.shape[0] for p in paths]
     max_T = max(lengths)
