@@ -1,6 +1,6 @@
 # autoregressive-motion-diffusion
 
-An autoregressive motion diffusion model. ([Video](https://www.youtube.com/watch?v=q6tc3Llv6lI))
+An autoregressive motion diffusion model. ([Video](https://www.youtube.com/watch?v=q6tc3Llv6lI)) ([Paper](https://arxiv.org/abs/2306.00416))
 
 <img src="./demo.png">
 
