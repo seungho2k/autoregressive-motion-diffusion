@@ -1,8 +1,8 @@
 # autoregressive-motion-diffusion
 
-An autoregressive motion diffusion model.
+An autoregressive motion diffusion model. ([Video](https://www.youtube.com/watch?v=q6tc3Llv6lI))
 
-<a href="https://www.youtube.com/watch?v=q6tc3Llv6lI"><img src="./demo.png"></a>
+<img src="./demo.png">
 
 ```bash
 # put the LaFAN1 .bvh files in data/lafan1
